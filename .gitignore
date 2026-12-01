@@ -1,0 +1,8 @@
+# Generated: pinned OrbisFox checkout (recreated by scripts/bootstrap.sh)
+/engine/
+# Build output
+/dist/
+__pycache__/
+# Update signing key: never commit (keys/update-public.txt is meant to be committed)
+/keys/*.pem
+*.pyc

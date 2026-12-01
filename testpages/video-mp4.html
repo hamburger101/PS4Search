@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>MP4 video and fullscreen</title><link rel="stylesheet" href="style.css"><script src="report.js"></script></head>
+<body>
+<h1>Progressive MP4 (H.264/AAC) and fullscreen</h1>
+<p><a href="index.html">&larr; Back</a></p>
+<p id="summary"></p>
+<video id="v" controls preload="metadata" playsinline
+  src="https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"></video>
+<p>
+  <button id="play">Play / pause (API)</button>
+  <button id="seek">Seek +30 s (API)</button>
+  <button id="rate">Speed 1.5&times;</button>
+  <button id="fs">Fullscreen (Fullscreen API)</button>
+</p>
+<p class="note">In fullscreen: Triangle play/pause, L1/R1 seek 10 s, Circle or Options exits.</p>
+<script>
+const v = document.getElementById("v");
+watchVideo(v, "MP4");
+document.getElementById("play").onclick = () => v.paused ? v.play().then(() => report("play() promise", "PASS"), e => report("play() promise", "FAIL", e.message)) : v.pause();
+document.getElementById("seek").onclick = () => { const before = v.currentTime; v.currentTime += 30; v.addEventListener("seeked", () => report("seek via currentTime", v.currentTime > before ? "PASS" : "FAIL", v.currentTime.toFixed(1) + " s"), {once: true}); };
+document.getElementById("rate").onclick = () => { v.playbackRate = v.playbackRate === 1 ? 1.5 : 1; report("playbackRate", "INFO", v.playbackRate); };
+document.getElementById("fs").onclick = () => v.requestFullscreen().then(() => report("requestFullscreen()", document.fullscreenElement === v ? "PASS" : "FAIL"), e => report("requestFullscreen()", "FAIL", e.message));
+document.addEventListener("fullscreenchange", () => report("fullscreenchange", "INFO", document.fullscreenElement ? "entered" : "exited"));
+</script>
+</body>
+</html>

@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: MIT
+// Host-side tests for PS4Search's own policy modules (no console required).
+"use strict";
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const fixtures = path.join(__dirname, "..", "engine", "gecko", "orbisfox", "fixtures");
+const Tabs = require(path.join(fixtures, "ps4search-tabs.js"));
+const Media = require(path.join(fixtures, "ps4search-media.js"));
+const Memory = require(path.join(fixtures, "ps4search-memory.js"));
+let passed = 0;
+const test = (name, body) => { body(); ++passed; console.log("ok - " + name); };
+
+test("limits keep the engine's three-context invariant", () => {
+  assert.equal(Tabs.MAX_TABS, 20);
+  assert.equal(Tabs.MAX_LIVE_TABS, 3);
+  assert.equal(Tabs.clampLive(9), 3);
+  assert.equal(Tabs.clampLive(0), 1);
+  assert.equal(Tabs.clampLive("2"), 3);
+});
+
+const tabs = (...specs) => specs.map(([id, live, lastActive]) => ({id, live, lastActive}));
+
+test("victims: no suspension while there is a free live slot", () => {
+  assert.deepEqual(Tabs.victims(tabs(["a", true, 1], ["b", true, 2]), 3, "b"), []);
+});
+
+test("victims: least recently used live tab is suspended first", () => {
+  const list = tabs(["a", true, 5], ["b", true, 1], ["c", true, 9], ["d", false, 0]);
+  assert.deepEqual(Tabs.victims(list, 3, "c"), ["b"]);
+});
+
+test("victims: kept and protected tabs are never chosen", () => {
+  const list = tabs(["a", true, 1], ["b", true, 2], ["c", true, 3]);
+  assert.deepEqual(Tabs.victims(list, 3, "c", tab => tab.id === "a"), ["b"]);
+  assert.equal(Tabs.victims(list, 3, "c", tab => tab.id !== "c"), null);
+});
+
+test("victims: lower limit frees several slots", () => {
+  const list = tabs(["a", true, 1], ["b", true, 2], ["c", true, 3]);
+  assert.deepEqual(Tabs.victims(list, 2, "c"), ["a", "b"]);
+  // Limit 1 leaves no room beside a kept live tab.
+  assert.equal(Tabs.victims(list, 1, "c"), null);
+  assert.deepEqual(Tabs.victims(list, 1, undefined), ["a", "b", "c"]);
+});
+
+test("shrinkTo keeps the active tab under memory pressure", () => {
+  const list = tabs(["a", true, 9], ["b", true, 2], ["c", true, 3]);
+  assert.deepEqual(Tabs.shrinkTo(list, 1, "a"), ["b", "c"]);
+  assert.deepEqual(Tabs.shrinkTo(list, 3, "a"), []);
+});
+
+test("stripWindow shows three consecutive tabs around the active one", () => {
+  const ids = ["t0", "t1", "t2", "t3", "t4", "t5"];
+  assert.deepEqual(Tabs.stripWindow(ids, "t0"), ["t0", "t1", "t2"]);
+  assert.deepEqual(Tabs.stripWindow(ids, "t3"), ["t2", "t3", "t4"]);
+  assert.deepEqual(Tabs.stripWindow(ids, "t5"), ["t3", "t4", "t5"]);
+  assert.deepEqual(Tabs.stripWindow(["a", "b"], "b"), ["a", "b"]);
+});
+
+test("session round-trips 20 tabs with scroll and zoom, drops unsafe entries", () => {
+  const entries = Array.from({length: 25}, (_, i) => ({url: "https://site" + i + ".example/", title: "Site " + i, scrollX: 0, scrollY: i * 10, zoom: 110}));
+  entries.splice(3, 0, {url: "javascript:alert(1)"}, {url: "https://u:p@x.example/"}, {url: entries[0].url});
+  const parsed = Tabs.parseSession(Tabs.serializeSession(entries));
+  assert.equal(parsed.length, 20);
+  assert.equal(parsed[5].scrollY, 50);
+  assert.equal(parsed[0].zoom, 110);
+  assert.ok(parsed.every(item => /^https:\/\/site\d+\.example\/$/.test(item.url)));
+  assert.deepEqual(Tabs.parseSession(JSON.stringify(["https://legacy.example/"]))[0].url, "https://legacy.example/");
+  assert.deepEqual(Tabs.parseSession("not json"), []);
+  assert.ok(Tabs.serializeSession(entries).length <= Tabs.MAX_SESSION_BYTES);
+});
+
+test("streamKind detects HLS/DASH by MIME type or path only", () => {
+  assert.equal(Media.streamKind("https://cdn.example/live/index.m3u8?token=1"), "hls");
+  assert.equal(Media.streamKind("https://cdn.example/a/manifest.mpd"), "dash");
+  assert.equal(Media.streamKind("https://cdn.example/video", "application/x-mpegURL"), "hls");
+  assert.equal(Media.streamKind("https://cdn.example/video", "application/dash+xml; profiles=x"), "dash");
+  assert.equal(Media.streamKind("https://cdn.example/clip.mp4"), null);
+  assert.equal(Media.streamKind("https://cdn.example/page?file=x.m3u8"), null);
+  assert.equal(Media.streamKind("file:///app0/x.m3u8"), null);
+});
+
+test("attachScript passes only JSON literals into the page sandbox", () => {
+  const hostile = "https://x.example/a.m3u8\"));alert(1);((\"";
+  const script = Media.attachScript("hls", "s1", hostile);
+  assert.ok(script.includes(JSON.stringify(hostile)));
+  assert.ok(!script.includes("alert(1);(("+'"'+")") || script.includes(JSON.stringify(hostile)));
+  // The generated code must parse.
+  assert.doesNotThrow(() => new Function(script));
+  assert.doesNotThrow(() => new Function(Media.attachScript("dash", "s2", "https://x.example/m.mpd")));
+});
+
+test("attachScript HLS player runs against a fake page and attaches", () => {
+  const calls = [];
+  const video = {removeAttribute: name => calls.push("remove:" + name), autoplay: false};
+  class Hls { constructor(config) { calls.push("config:" + config.maxBufferLength); }
+    static isSupported() { return true; } on() {} loadSource(url) { calls.push("load:" + url); } attachMedia(v) { calls.push("attach:" + (v === video)); } }
+  Hls.Events = {ERROR: "e"}; Hls.ErrorTypes = {};
+  const self = {Hls}, document = {querySelector: selector => selector === '[data-ps4search-stream="s1"]' ? video : null};
+  const result = new Function("self", "Hls", "document", "return " + Media.attachScript("hls", "s1", "https://x.example/a.m3u8"))(self, Hls, document);
+  assert.equal(result, "attached");
+  assert.deepEqual(calls, ["config:20", "remove:src", "load:https://x.example/a.m3u8", "attach:true"]);
+});
+
+// Real vendored libraries, evaluated like Cu.Sandbox(window,{sandboxPrototype:window,
+// wantXrays:false}): a fresh global whose prototype is the page window.
+test("vendored hls.js/dash.js bind globals the attach script can find", () => {
+  const vm = require("node:vm"), fs = require("node:fs");
+  const media = path.join(__dirname, "..", "engine", "assets", "media");
+  for (const [file, kind, name, type] of [["hls.light.min.js", "hls", "Hls", "function"], ["dash.mediaplayer.min.js", "dash", "dashjs", "object"]]) {
+    const page = {navigator: {userAgent: "test"}, location: {href: "https://x.example/"}, console,
+      setTimeout, clearTimeout, setInterval, clearInterval, getComputedStyle: () => ({}), addEventListener() {}, removeEventListener() {},
+      document: {querySelector: () => ({removeAttribute() {}}), createElement: () => ({style: {}, setAttribute() {}, appendChild() {}}),
+        addEventListener() {}, removeEventListener() {}, head: {appendChild() {}}, body: {appendChild() {}}, documentElement: {style: {}}}};
+    page.self = page; page.window = page;
+    const sandbox = vm.createContext(Object.create(page));
+    vm.runInContext(fs.readFileSync(path.join(media, file), "utf8"), sandbox, {filename: file});
+    assert.equal(vm.runInContext("typeof " + name, sandbox), type, name + " must be reachable unqualified");
+    // No MediaSource in this fake page: the player must decline, not throw.
+    assert.equal(vm.runInContext(Media.attachScript(kind, "s1", "https://x.example/a." + (kind === "hls" ? "m3u8" : "mpd")), sandbox), "unsupported");
+  }
+});
+
+test("memory governor drops to one live tab and recovers after a delay", () => {
+  const governor = new Memory.Governor(3);
+  assert.equal(governor.limit(0), 3);
+  assert.equal(governor.pressure(1000), 1);
+  assert.equal(governor.limit(5000), 1);
+  assert.equal(governor.relieved(10000), 2);
+  assert.equal(governor.limit(10000 + Memory.RECOVERY_DELAY_MS - 1), 2);
+  assert.equal(governor.limit(10000 + Memory.RECOVERY_DELAY_MS), 3);
+  governor.setPreferred(1);
+  assert.equal(governor.limit(10000 + Memory.RECOVERY_DELAY_MS), 1);
+});
+
+console.log(passed + " PS4Search module tests passed");

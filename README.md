@@ -1,0 +1,222 @@
+# PS4Search
+
+A modern web browser for **jailbroken PS4 consoles** (homebrew), as an installable
+`PS4Search.pkg`. It replaces the system browser's old WebKit with **Mozilla's Gecko
+engine** (current SpiderMonkey JavaScript), adds HLS/DASH streaming support, and allows
+**20 tabs** where the native browser allows 6, while keeping memory use low.
+
+PS4Search is built on [OrbisFox](https://github.com/Wkrotik/OrbisFox), an open-source PS4
+port of Gecko (MIT/MPL), pinned at v0.69-alpha. This repository holds the PS4Search
+changes as a patch on that engine, plus build tooling and on-console test pages.
+It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox authors.
+
+## What works, and what can't
+
+| Goal | Status in PS4Search |
+| --- | --- |
+| Modern JavaScript (ES2015–ES2024+), modules, async/await, workers, fetch, IndexedDB | **Yes.** Current SpiderMonkey. Runs on the **interpreter only**: PS4 firmware denies homebrew JIT memory, so heavy sites are slow. |
+| HTML5 `<video>`/`<audio>`, HTML5 Video API | **Yes** |
+| Media Source Extensions (MSE) | **Yes**, backed by real FFmpeg decoders |
+| H.264 / AAC (also VP9, Opus, VP8, Vorbis, FLAC, MP3) | **Yes**, software decoding |
+| HLS | **Yes, through MSE.** Sites that ship hls.js, video.js or Shaka just work. For plain `<video src="….m3u8">`, PS4Search attaches its bundled hls.js. |
+| MPEG-DASH | **Yes, through MSE.** Site players such as dash.js and Shaka work. Plain `<video src="….mpd">` gets PS4Search's bundled dash.js. |
+| Fullscreen playback | **Yes.** Fullscreen API, with controller controls: Triangle play/pause, L1/R1 seek 10 s. |
+| JavaScript video players (video.js, Shaka, hls.js, Plyr, JW Player) | Expected to work through MSE. See `testpages/players.html`. |
+| EME / DRM (Widevine, PlayReady, FairPlay) | **Not possible.** No licensed Widevine CDM exists for PS4/FreeBSD, and Sony's PlayReady is a private system library. Netflix, Disney+, Prime Video and Spotify will not play. |
+| EME ClearKey (`org.w3.clearkey`) | **Yes.** Gecko's own ClearKey module needs a plugin process, which this single-process build can't start. So PS4Search implements the EME API in page script and decrypts Common Encryption (`cenc`, AES-128-CTR) fragmented MP4 before it reaches MSE. It uses WebCrypto on HTTPS pages and software AES elsewhere. It works with dash.js and Shaka ClearKey streams. `cbcs` (common in HLS) is refused with a clear error. |
+| 20 tabs | **Yes.** Up to 20 open tabs. At most 3 are *loaded* at once (configurable 1–3). Other tabs are suspended and reload, with their scroll position, when selected. |
+| Low memory use | Lean Gecko cache prefs and no back/forward page cache. Tabs are suspended LRU-first. On low memory, PS4Search drops to one loaded tab and runs a shrinking GC. |
+| Live streams (YouTube/Twitch live), WebSockets | Known OrbisFox problems, inherited. They may not work yet. |
+| WebGL, WebAssembly | Off (no GPU path, no JIT). |
+
+### PS4Search features beyond the native browser
+- 20 tabs, plus an **All tabs** grid (Options › All tabs). The grid shows which tabs are loaded, suspended or playing.
+- **Website mode**: Standard / Desktop sites / Mobile sites. Mobile sites are lighter and faster on PS4.
+- **Tabs kept loaded** setting (1–3), to trade memory for instant switching.
+- Session restore of all 20 tabs. Only one loads at startup.
+- **Auto-update** (Settings › Updates): checks once a day, downloads signed updates to `/data/pkg` in the background, verifies them, and tells you when one is ready to install.
+- Built-in HLS/DASH playback for plain media elements, and controller video controls in fullscreen.
+- ClearKey-encrypted video through EME (dash.js, Shaka and other ClearKey players).
+- Everything OrbisFox already provides: bookmarks, history, recently closed tabs, find in page, zoom, a custom on-screen keyboard, Global Privacy Control and website color scheme.
+
+## Build the PKG
+
+The engine is compiled from source, which needs Linux. On Windows, use **WSL2**.
+
+**Disk and time:** the first build needs about **30 GB** inside WSL for sources, toolchains
+and compiler output (budget 45 GB to be safe). With 8 jobs the engine compile takes about
+40 minutes, plus downloads and the packaging tests. Later builds reuse the compiled
+engine and take minutes. `--clean-objects` frees about 14 GB, but the next build then
+recompiles. The finished `PS4Search.pkg` is about 280 MB.
+
+1. Install WSL2 Ubuntu (PowerShell as Administrator):
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+   Then **restart Windows properly** (Start › Power › Restart). WSL runs inside Windows; your
+   PC does not boot into Linux. If `wsl` still reports that the Virtual Machine Platform
+   is missing, the restart didn't finish cleanly. Run `shutdown /r /t 0` and try again.
+   Open Ubuntu once and create your Linux user.
+2. Optional, for 8 jobs: give WSL more memory. Create `%UserProfile%\.wslconfig` with:
+   ```ini
+   [wsl2]
+   memory=24GB
+   swap=16GB
+   ```
+3. Build from Windows with one command:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+   ```
+   This installs the Linux build tools on first run (it asks for your Linux `sudo` password).
+   It then copies this folder into `~/PS4Search` inside WSL, builds there, and puts
+   `dist\PS4Search.pkg` (title ID `PSSR00001`) and its `.sha256` back in this folder. It keeps
+   the PC awake while building. Use `-Jobs 4` if you have less than 24 GB for WSL. The full log
+   is `~/ps4search-build.log` in WSL.
+
+   Working in Linux directly instead? Run `bash scripts/setup-wsl-prereqs.sh` once, then
+   `JOBS=8 bash scripts/build.sh` from a copy in your Linux home. `/mnt/c` is very slow.
+4. Copy the PKG to the console: `bash scripts/deploy.sh <console-ip>` (FTP, port 2121), or use a USB stick.
+   Install it with GoldHEN's **Package Installer**.
+
+`build.sh` fetches and prepares everything else itself. That includes the pinned homebrew SDK
+and headers, LLVM runtime and SpiderMonkey sources, nasm, cbindgen, the OpenOrbis packaging
+tools, and the Rust sysroots. It pins Rust 1.99.0 and uses clang/LLVM 23, the versions
+OrbisFox is tested with. Packaging runs OrbisFox's own Python, C++ and JavaScript checks, and
+then `verify-gecko-package.py` hash-checks every file in the finished PKG.
+
+`scripts/bootstrap.sh` fetches OrbisFox at the pinned commit and applies
+`patches/0001-ps4search.patch`. The OrbisFox producers then download their own pinned
+SDK, Gecko, Rust, LLVM runtimes and FFmpeg sources (hash-checked). No proprietary Sony SDK is used.
+
+## Controls
+
+| Control | Action |
+| --- | --- |
+| Left stick / touchpad | Pointer |
+| Right stick | Scroll |
+| Cross | Click |
+| Circle | Back out / Escape |
+| Square | Address bar / keyboard |
+| Triangle | Reload; **play/pause in fullscreen** |
+| L1 / R1 | Previous / next tab; **seek 10 s in fullscreen** |
+| L2 / R2 | Back / forward (R2 = Enter while typing) |
+| R3 | Middle click (open link in a background tab) |
+| Options | Menu (All tabs, bookmarks, history, settings…) |
+| Options + Circle | Quit |
+
+## Auto-update
+
+PS4Search checks for a new version about a minute after web browsing is ready, then once a day.
+In **Settings › Updates** you can choose *Download automatically* (the default), *Only tell me*,
+or *Off*, and run **Check for updates now**.
+
+How it works:
+1. It fetches a small `update.json` over HTTPS. The file is **signed with your Ed25519 key**, and
+   the matching public key is built into the PKG. A manifest with a bad signature, another title ID,
+   a non-HTTPS package URL, or a version that is not newer is rejected. This prevents both forged
+   updates and downgrades.
+2. It downloads the PKG to `/data/pkg/PS4Search-<version>.pkg`. Interrupted downloads resume.
+   It then checks the exact size and SHA-256 from the signed manifest, and deletes the file if
+   either is wrong.
+3. When the update is ready, the menu shows **Update ready to install**. A PS4 app cannot install
+   itself; there is no public install API. So you quit PS4Search, open **GoldHEN › Package
+   Installer**, and pick the file. Tabs, bookmarks and settings live in `/data` and are kept.
+   If the installer says PS4Search is already installed, delete it from the home screen first.
+   Your profile stays.
+4. On the next start, PS4Search deletes its own downloaded update files for versions that are
+   already installed.
+
+### Set up updates (once)
+
+```sh
+node tools/update-signing.js keygen
+```
+This writes `keys/update-private.pem` and `keys/update-public.txt`. The private key is
+**secret**: back it up, never commit it (it is git-ignored), and never share it. If you lose
+it, installed copies can't verify future updates, so users would have to reinstall by hand.
+
+Build with the address where `update.json` will live. GitHub Releases works well, because
+`/releases/latest/download/` always points to the newest release:
+
+```sh
+PS4SEARCH_UPDATE_URL=https://github.com/<you>/PS4Search/releases/latest/download/update.json bash scripts/build.sh
+```
+
+Without `PS4SEARCH_UPDATE_URL`, the PKG still builds, and the Updates setting says updates
+are manual.
+
+### Publish a release
+
+1. Bump `VERSION` (for example `0.1.0` → `0.2.0`) and build as above.
+2. Sign the manifest for that PKG and the URL it will be downloaded from:
+   ```sh
+   node tools/update-signing.js publish --pkg dist/PS4Search.pkg --url https://github.com/<you>/PS4Search/releases/download/v0.2.0/PS4Search.pkg --notes "What changed"
+   ```
+3. Upload `dist/PS4Search.pkg` and `dist/update.json` to that release. Consoles pick it up
+   on their next daily check.
+
+The app version that updates compare is PS4Search's own `VERSION`. The PKG's `param.sfo`
+`APP_VER` still carries the engine baseline (0.69), because OrbisFox's package checks depend on it.
+
+## Testing on the console
+
+Serve the test pages from your PC and open them on the PS4:
+
+```powershell
+python -m http.server 8000 --directory testpages
+```
+
+Then browse to `http://<PC-IP>:8000/`. The pages cover modern JS, codecs/MSE/EME, MP4 and
+fullscreen, plain-element HLS and DASH, site-provided players, DRM, and a 20-tab walkthrough.
+
+Host-side tests of PS4Search's own code (no console needed):
+
+```powershell
+node tests/ps4search_modules_test.js
+```
+```powershell
+node tests/ps4search_host_test.js
+```
+```powershell
+node tests/ps4search_update_test.js
+```
+```powershell
+node tests/ps4search_eme_test.js
+```
+
+## Repository layout
+
+```
+patches/0001-ps4search.patch   all PS4Search changes to OrbisFox v0.69-alpha
+engine/                        (generated) pinned OrbisFox checkout with the patch applied
+scripts/                       bootstrap, build, build-windows.ps1 (one-command WSL build), deploy, WSL prerequisites
+tests/                         Node tests for tab policy, media attach, memory governor, updater, ClearKey EME, shell integration
+tools/update-signing.js        update key generation and signed update.json publishing
+VERSION                        PS4Search version used by auto-update
+testpages/                     on-console test suite
+tools/make_artwork.py          regenerates the PS4Search icon and splash
+```
+
+Key PS4Search sources (inside the patch, under `engine/gecko/orbisfox/fixtures/`):
+`ps4search-tabs.js` (20-tab/3-live policy), `ps4search-memory.js` (memory-pressure governor),
+`ps4search-media.js` (HLS/DASH attach in a content-principal sandbox), `ps4search-update.js`
+(signed-manifest updater), `ps4search-eme.js` (ClearKey EME with CENC decryption), plus changes to
+`browser-shell-host.js`, `browser-shell-ui.js`, `browser.xhtml`, `default-prefs.js` and the
+package identity.
+
+To change engine code: edit inside `engine/`, then regenerate the patch:
+
+```sh
+cd engine && git add -A -N && git diff --binary > ../patches/0001-ps4search.patch
+```
+
+When the patch changes, `scripts/bootstrap.sh` (run by every build) removes the patch it
+applied last and applies the new one. The compiled engine is kept, so a patch update
+rebuilds incrementally.
+
+## Licenses
+
+PS4Search's own code is MIT. The engine and dependencies keep their licenses: Gecko (MPL-2.0),
+FFmpeg (LGPL-2.1+), the homebrew SDK (GPL-3.0+), hls.js (Apache-2.0) and dash.js (BSD-3-Clause).
+See `engine/THIRD_PARTY.md` and `engine/LICENSES/`. If you distribute binary PKGs, you must also
+meet the LGPL/GPL corresponding-source obligations described there.

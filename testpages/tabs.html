@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>20-tab test</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<h1>20-tab test</h1>
+<p><a href="index.html">&larr; Back</a></p>
+<ol>
+  <li>Open each link below in a new tab: point at it and press <b>R3</b> (middle click). This tab plus 19 links makes 20.</li>
+  <li>Open <b>Options &rsaquo; All tabs</b>. Expect 20 tabs, with at most 3 marked Loaded.</li>
+  <li>Try one more R3 on any link. It should be refused with "20-tab limit reached".</li>
+  <li>Select a Suspended tab. It should reload and return to the same scroll position.</li>
+  <li>Play a video in one tab, then open others. The playing tab should stay loaded.</li>
+</ol>
+<ol id="links"></ol>
+<script>
+const sites = ["https://en.wikipedia.org/wiki/PlayStation_4", "https://example.com/", "https://developer.mozilla.org/", "https://news.ycombinator.com/",
+  "https://www.bbc.com/news", "https://github.com/", "https://duckduckgo.com/", "https://www.reddit.com/", "https://www.theverge.com/",
+  "https://stackoverflow.com/", "https://www.nasa.gov/", "https://www.weather.gov/", "https://archive.org/", "https://lite.cnn.com/",
+  "https://text.npr.org/", "https://www.gutenberg.org/", "https://www.openstreetmap.org/", "https://www.w3.org/", "https://www.youtube.com/",
+  "https://www.mozilla.org/"];
+const list = document.getElementById("links");
+for (const url of sites) { const li = document.createElement("li"); const a = document.createElement("a"); a.href = url; a.target = "_blank"; a.textContent = url; li.appendChild(a); list.appendChild(li); }
+</script>
+</body>
+</html>

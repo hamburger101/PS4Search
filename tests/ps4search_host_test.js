@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT
+// Runs the real (PS4Search-modified) browser-shell-host.js supervisor in a VM
+// with docshell/UI/pref doubles, and checks the 20-tab / three-live-context
+// suspension behaviour, memory pressure, live-tab setting and session restore.
+"use strict";
+const fs = require("node:fs"), vm = require("node:vm"), path = require("node:path"), assert = require("node:assert/strict");
+const FIXTURES = path.join(__dirname, "..", "engine", "gecko", "orbisfox", "fixtures");
+const HOME = "file:///app0/assets/offline.html";
+
+function harness({settings = "{}", session = "[]", steps, updateIO = null, components = null}) {
+  const calls = [], elements = new Map(), observers = {};
+  let tick, actions, selected = "content", maxLive = 0, sessionPrefs = session, settingsPrefs = settings;
+  const updates = [];
+  const Ci = {nsIEditor: {eNone: 0, eStrip: 0}, nsIDOMWindowUtils: {}, nsITimer: {TYPE_REPEATING_SLACK: 1},
+    nsIWebProgress: {NOTIFY_STATE_DOCUMENT: 1, NOTIFY_LOCATION: 2},
+    nsIWebProgressListener: {STATE_IS_BROKEN: 1, STATE_IS_SECURE: 2, STATE_IS_DOCUMENT: 4, STATE_START: 8, STATE_STOP: 16, LOCATION_CHANGE_SAME_DOCUMENT: 32},
+    nsIWebNavigation: {STOP_ALL: 1, LOAD_FLAGS_NONE: 0},
+    nsIBrowserDOMWindow: {OPEN_CURRENTWINDOW: 1, OPEN_NEWTAB: 3, OPEN_PRINT_BROWSER: 4, OPEN_NEWTAB_BACKGROUND: 5, OPEN_NEWTAB_FOREGROUND: 6, OPEN_NO_REFERRER: 8}};
+  const uri = spec => ({spec, scheme: spec.split(":")[0], host: /^https?:/.test(spec) ? new URL(spec).hostname : "", userPass: ""});
+  function element(id) {
+    const win = {scrollX: 0, scrollY: 0, scrollTo(x, y) { this.scrollX = x; this.scrollY = y; calls.push(["scroll", id, x, y]); }};
+    const nav = {document: {documentURI: "about:blank"}, canGoBack: false, canGoForward: false,
+      loadURI(target) {
+        calls.push(["load", id, target.spec]);
+        this.document = {documentURI: target.spec, nodePrincipal: {isSystemPrincipal: false}, title: "Title " + target.spec,
+          defaultView: {wrappedJSObject: {orbisfoxFixture: {ok: true, passed: 8}}}, querySelectorAll: () => this.media || []};
+        this.listener.onLocationChange({DOMWindow: win}, null, target);
+        this.listener.onStateChange({DOMWindow: win}, null, 12, 0);
+        this.listener.onStateChange({DOMWindow: win}, null, 20, 0);
+      },
+      stop() { calls.push(["stop", id]); }};
+    const progress = {addProgressListener(l) { nav.listener = l; }, removeProgressListener() { calls.push(["remove-listener", id]); }};
+    const e = {id, nav, contentWindow: win, docShell: {QueryInterface: iface => iface === Ci.nsIWebProgress ? progress : nav},
+      frameLoader: {browsingContext: {isContent: true, useRemoteTabs: false, useRemoteSubframes: false}},
+      getAttribute: name => name === "type" ? "content" : null, hasAttribute: () => false, addEventListener() {}};
+    elements.set(id, e); maxLive = Math.max(maxLive, elements.size); return e;
+  }
+  element("content");
+  let rendered = [];
+  const ui = {ready: true, bind(value) { actions = value; }, contentElement: () => elements.get(selected),
+    createContent(id) { assert(elements.size < 3, "UI must never be asked for a fourth live context"); return element(id); },
+    selectContent(id) { assert(elements.has(id), "selected tab must be live: " + id); selected = id; },
+    removeContent(id) { elements.delete(id); calls.push(["remove", id]); },
+    renderTabs(tabs, active) { rendered = tabs; assert.equal(active, selected); },
+    isEditing: () => false, canScroll: () => true, pointerMoved() {}, control() {}, update() {}, destroy() {},
+    updateChanged(status) { updates.push(JSON.parse(JSON.stringify(status))); }};
+  const win = {addEventListener() {}, removeEventListener() {}, devicePixelRatio: 1,
+    crypto: globalThis.crypto, atob: text => globalThis.atob(text), TextDecoder: globalThis.TextDecoder,
+    document: {documentURI: "chrome://orbisfox/content/browser.xhtml", readyState: "complete", nodePrincipal: {isSystemPrincipal: true}},
+    wrappedJSObject: {OrbisFoxShell: ui}};
+  const chrome = {docShell: {domWindow: win}, loadURI() {}};
+  const host = {cursorX: 0, cursorY: 0, buttons: 0, nativeNetworkReady: true, framesPresented: 0, scrollX: 0, scrollY: 0, keyboardStatus: 1,
+    createChromeBrowser: () => chrome, pumpFrame: () => true, log: text => calls.push(["log", text]), fixtureCheckpoint() {},
+    setPointerInputEnabled() {}, requestExit() {}, closeBrowser() {}, setCursorSpeed() {}, cancelAddressKeyboard() {}};
+  const prefs = {}, branch = prefix => ({
+    setIntPref: (n, v) => { prefs[prefix + n] = v; }, setBoolPref: (n, v) => { prefs[prefix + n] = v; },
+    setStringPref: (n, v) => { if (n === "session") sessionPrefs = v; else if (n === "settings") settingsPrefs = v; else prefs[prefix + n] = v; },
+    getStringPref: (n, d) => n === "session" ? sessionPrefs : n === "settings" ? settingsPrefs : (prefs[prefix + n] ?? d),
+    prefHasUserValue: n => (prefix + n) in prefs, clearUserPref: n => { delete prefs[prefix + n]; }});
+  const Cc = {
+    "@mozilla.org/preferences-service;1": {getService: () => ({getBranch: (prefix = "") => branch(prefix), savePrefFile() {}})},
+    "@mozilla.org/file/directory_service;1": {getService: () => ({get: () => ({clone: () => ({append() {}})})})},
+    "@mozilla.org/timer;1": {createInstance: () => ({initWithCallback(fn) { tick = fn; }, cancel() {}})},
+    "@mozilla.org/observer-service;1": {getService: () => ({addObserver(o, topic) { observers[topic] = o; }, removeObserver() {}})},
+    "@mozilla.org/xre/app-info;1": {getService: () => ({platformVersion: "149.0a1"})},
+  };
+  const context = vm.createContext({Cc, Ci, host, io: {newURI: uri},
+    ssm: {getSystemPrincipal: () => "system", createContentPrincipal: () => "file", createNullPrincipal: () => "null"},
+    ChromeUtils: {generateQI: () => () => {}},
+    startTrustedNetworkProbes: () => ({snapshot: () => ({storage: {ok: true}, dns: {ok: true}}), canNavigateLAN: () => false, close() {}}),
+    startTrustedHTTPSProbes: () => ({snapshot: () => ({ok: true}), close() {}}), ...(components ? {Components: components} : {})});
+  context.load = file => {
+    vm.runInContext(fs.readFileSync(path.join(FIXTURES, file.split("/").at(-1)), "utf8"), context);
+    // Swap only the Gecko file/network adapter; the Updater and verification are real.
+    if (updateIO && file.endsWith("ps4search-update.js")) context.PS4SearchUpdate = {...context.PS4SearchUpdate, geckoIO: () => updateIO};
+  };
+  vm.runInContext(fs.readFileSync(path.join(FIXTURES, "browser-shell-host.js"), "utf8"), context);
+  const live = () => elements.size;
+  const api = {calls, elements, observers, live, updates, get actions() { return actions; }, get selected() { return selected; }, get rendered() { return rendered; },
+    get sessionPrefs() { return sessionPrefs; }, get maxLive() { return maxLive; }, prefs, doTick: () => tick()};
+  const tm = {spinEventLoopUntil(_name, done) {
+    for (let i = 0; i < steps.length + 2 && !done(); ++i) {
+      tick();
+      if (i >= 1 && steps[i - 1]) steps[i - 1](api);
+      if (i === steps.length) actions.exit();
+    }
+  }};
+  context.runOrbisFoxBrowserShell(Cc, Ci, host, {newURI: uri}, tm, context.ssm, {snapshot: () => ({ok: true})});
+  const errors = calls.filter(c => c[0] === "log" && /^ERROR: browser shell/.test(c[1]));
+  assert.equal(JSON.stringify(errors), "[]", "shell must not fail");
+  assert(maxLive <= 3, "never more than three live content contexts (saw " + maxLive + ")");
+  return api;
+}
+
+// Values cross the VM realm boundary; compare structurally via JSON.
+const same = (a, b, message) => assert.equal(JSON.stringify(a), JSON.stringify(b), message);
+let passed = 0;
+const tests = [], test = (name, body) => tests.push([name, body]);
+
+test("opens 20 tabs, keeps at most three live, refuses the 21st", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://tab0.example/")); },
+    t => {
+      for (let i = 1; i < 20; ++i) { assert(t.actions.newTab(), "tab " + i); assert(t.actions.navigate("https://tab" + i + ".example/")); assert(t.live() <= 3); }
+      assert.equal(t.actions.tabList().length, 20);
+      assert.equal(t.actions.newTab(), false, "21st tab refused");
+      assert.equal(t.live(), 3);
+      const list = t.actions.tabList();
+      same(list.filter(tab => tab.live).map(tab => tab.location), ["https://tab17.example/", "https://tab18.example/", "https://tab19.example/"]);
+      assert.equal(list[0].live, false);
+    },
+    t => { // Rendered tabs report suspended state for the UI strip/grid.
+      assert.equal(t.rendered.length, 20);
+      assert.equal(t.rendered.filter(tab => !tab.suspended).length, 3);
+    },
+  ]});
+});
+
+test("selecting a suspended tab reloads its page and restores scroll", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://first.example/")); t.elements.get("content").contentWindow.scrollY = 640; },
+    t => { for (let i = 1; i <= 3; ++i) assert(t.actions.newTab()); assert(!t.elements.has("content"), "first tab suspended"); },
+    t => {
+      const loads = t.calls.filter(c => c[0] === "load").length;
+      assert(t.actions.selectTab("content"));
+      assert(t.elements.has("content"));
+      assert.equal(t.selected, "content");
+      const reload = t.calls.filter(c => c[0] === "load").slice(loads);
+      same(reload.map(c => [c[1], c[2]]), [["content", "https://first.example/"]]);
+      assert(t.calls.some(c => c[0] === "scroll" && c[1] === "content" && c[3] === 640), "scroll restored");
+      assert(t.live() <= 3);
+    },
+  ]});
+});
+
+test("a tab playing media is not suspended to make room", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://music.example/")); t.elements.get("content").nav.media = [{paused: false, ended: false}]; },
+    t => { assert(t.actions.newTab()); assert(t.actions.newTab()); assert(t.actions.newTab()); assert(t.actions.newTab()); },
+    t => { assert(t.elements.has("content"), "playing tab stays loaded"); assert.equal(t.live(), 3); },
+  ]});
+});
+
+test("memory pressure suspends background tabs; live limit setting applies", () => {
+  harness({steps: [
+    t => { assert(t.actions.newTab()); assert(t.actions.newTab()); assert.equal(t.live(), 3); },
+    t => { t.observers["memory-pressure"].observe(null, "memory-pressure", "low-memory"); },
+    t => { assert.equal(t.live(), 1, "only the active tab stays loaded under pressure"); assert.equal(t.actions.liveTabs().pressured, true); },
+    t => { t.observers["memory-pressure-stop"].observe(null, "memory-pressure-stop", ""); assert.equal(t.actions.liveTabs().limit, 2); },
+    t => { assert(t.actions.saveSettings({liveTabs: 1})); },
+    t => { assert.equal(t.actions.settings().liveTabs, 1); assert.equal(t.live(), 1); },
+  ]});
+});
+
+test("closing the active tab with a suspended neighbour stays within three contexts", () => {
+  harness({steps: [
+    t => { for (let i = 0; i < 5; ++i) assert(t.actions.newTab()); assert(t.actions.selectTab("content-1")); assert.equal(t.live(), 3); },
+    t => { assert(t.actions.closeTab()); assert(t.live() <= 3); assert.equal(t.actions.tabList().length, 5); },
+  ]});
+});
+
+test("session saves all 20 tabs and restores them with one live tab", () => {
+  const first = harness({settings: JSON.stringify({searchEngine: "google", cursorSpeed: 1, restoreSession: true}), steps: [
+    t => { assert(t.actions.navigate("https://s0.example/")); for (let i = 1; i < 20; ++i) { assert(t.actions.newTab()); assert(t.actions.navigate("https://s" + i + ".example/")); } },
+    ...Array.from({length: 31}, () => null), // saveSession runs every 30 ticks
+  ]});
+  const saved = JSON.parse(first.sessionPrefs);
+  assert.equal(saved.length, 20);
+  assert.equal(saved[0].url, "https://s0.example/");
+  const second = harness({settings: JSON.stringify({searchEngine: "google", cursorSpeed: 1, restoreSession: true}), session: first.sessionPrefs, steps: [
+    null, t => { assert.equal(t.actions.tabList().length, 20); assert.equal(t.live(), 1); assert.equal(t.actions.tabList()[19].location, "https://s19.example/"); },
+  ]});
+  assert(second.calls.some(c => c[0] === "log" && /restored 20 of 20/.test(c[1])));
+});
+
+test("website mode sets Gecko's user-agent override with the engine version", () => {
+  harness({steps: [
+    t => { assert(t.actions.saveSettings({userAgent: "mobile"})); assert.match(t.prefs["general.useragent.override"], /Android 14; Mobile; rv:149\.0\) Gecko\/149\.0 Firefox\/149\.0/); },
+    t => { assert(t.actions.saveSettings({userAgent: "default"})); assert.equal(t.prefs["general.useragent.override"], undefined); },
+  ]});
+});
+
+test("updates: a build without an update source reports unconfigured and never checks", () => {
+  harness({steps: [
+    t => {
+      const status = t.actions.updateStatus();
+      assert.equal(status.state, "unconfigured"); assert.equal(status.mode, "download");
+      assert.equal(t.actions.checkUpdates(), false);
+      assert(t.actions.saveSettings({autoUpdate: "notify"})); assert.equal(t.actions.updateStatus().mode, "notify");
+      assert.equal(t.actions.saveSettings({autoUpdate: "always"}), false, "unknown update mode rejected");
+      assert.equal(t.updates.at(-1).state, "unconfigured", "UI was told the update state");
+    },
+  ]});
+});
+
+test("updates: configured build checks after startup, verifies the signature and downloads", async () => {
+  const crypto = require("node:crypto");
+  const {signEnvelope, rawPublicKey} = require(path.join(__dirname, "..", "tools", "update-signing.js"));
+  const {publicKey, privateKey} = crypto.generateKeyPairSync("ed25519");
+  const pkg = Buffer.alloc(1536 * 1024, 3), sha256 = crypto.createHash("sha256").update(pkg).digest("hex");
+  const envelope = signEnvelope({app: "PS4Search", titleId: "PSSR00001", version: "0.2.0", pkgURL: "https://u.example/PS4Search-0.2.0.pkg",
+    size: pkg.length, sha256, notes: "n", published: "2026-12-01T00:00:00Z"}, privateKey.export({type: "pkcs8", format: "pem"}));
+  let now = 0; const files = new Map(), fetched = [];
+  const lines = [];
+  const io = {now: () => now, log: text => lines.push(text),
+    readConfig: file => { assert.equal(file, "/app0/assets/update-config.json"); return {version: "0.1.0", manifestURL: "https://u.example/update.json", publicKey: rawPublicKey(publicKey)}; },
+    cleanup: () => 0, freeBytes: () => Infinity,
+    fetchText: async url => { fetched.push(url); return envelope; },
+    download: async (url, name, size, progress) => { progress(size, size); files.set(name + ".part", pkg); return {path: name + ".part"}; },
+    fileSize: async p => files.get(p).length, sha256File: async p => crypto.createHash("sha256").update(files.get(p)).digest("hex"),
+    finalize: async (p, name) => { files.set(name, files.get(p)); files.delete(p); return "/data/pkg/" + name; }, remove: async p => files.delete(p)};
+  const t = harness({updateIO: io, steps: [
+    t => { assert.equal(t.actions.updateStatus().state, "idle"); assert.equal(fetched.length, 0, "no check right at startup"); now += 61000; },
+    t => { assert.equal(fetched.length, 1, "tick started the scheduled check"); },
+  ]});
+  for (let i = 0; i < 50 && !files.has("PS4Search-0.2.0.pkg"); ++i) await new Promise(resolve => setTimeout(resolve, 10));
+  assert(files.has("PS4Search-0.2.0.pkg"), "verified package finalized: " + JSON.stringify(lines));
+  assert.equal(lines.at(-1), "PS4Search update: ready - PS4Search 0.2.0 is downloaded and verified");
+});
+
+test("ClearKey: new content windows get EME stubs; DRM key systems reject without loading the shim", async () => {
+  let sandboxes = 0;
+  const components = {utils: {exportFunction: fn => fn, Sandbox: () => { ++sandboxes; return {}; }, evalInSandbox() {}, forceShrinkingGC() {}}};
+  const t = harness({components, steps: [null]});
+  const observer = t.observers["content-document-global-created"];
+  assert(observer, "host observes new content windows");
+  const page = {navigator: {}, MediaSource: class {}, SourceBuffer: class {}, HTMLMediaElement: class {}, Promise, DOMException, TypeError,
+    document: {nodePrincipal: {isContentPrincipal: true}}};
+  observer.observe(page);
+  assert.equal(typeof page.navigator.requestMediaKeySystemAccess, "function");
+  await assert.rejects(page.navigator.requestMediaKeySystemAccess("com.widevine.alpha", []), {name: "NotSupportedError"});
+  assert.equal(sandboxes, 0, "no sandbox for a DRM probe");
+  const chromeDoc = {navigator: {}, MediaSource: class {}, SourceBuffer: class {}, HTMLMediaElement: class {}, document: {nodePrincipal: {isContentPrincipal: false}}};
+  observer.observe(chromeDoc); assert.equal(chromeDoc.navigator.requestMediaKeySystemAccess, undefined, "chrome/system windows untouched");
+});
+
+(async () => {
+  for (const [name, body] of tests) { await body(); ++passed; console.log("ok - " + name); }
+  console.log(passed + " PS4Search host integration tests passed");
+})().catch(error => { console.error(error); process.exit(1); });

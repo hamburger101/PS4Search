@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Media capabilities</title><link rel="stylesheet" href="style.css"><script src="report.js"></script></head>
+<body>
+<h1>Media capabilities</h1>
+<p><a href="index.html">&larr; Back</a></p>
+<p id="summary"></p>
+<p class="note">Native HLS/DASH are expected to say "no" here: Gecko plays them through MSE with hls.js/dash.js.</p>
+<script>
+const video = document.createElement("video");
+const types = {
+  "H.264 (avc1.42E01E) in MP4": 'video/mp4; codecs="avc1.42E01E"',
+  "H.264 High (avc1.640028) in MP4": 'video/mp4; codecs="avc1.640028"',
+  "AAC-LC (mp4a.40.2) in MP4": 'audio/mp4; codecs="mp4a.40.2"',
+  "VP9 in WebM": 'video/webm; codecs="vp9"',
+  "Opus in WebM": 'audio/webm; codecs="opus"',
+  "MP3": "audio/mpeg",
+};
+for (const [label, type] of Object.entries(types)) {
+  const answer = video.canPlayType(type);
+  report("canPlayType " + label, answer ? "PASS" : "FAIL", answer || "no");
+}
+check("HTML5 Video API (play/pause/currentTime/playbackRate)", () => ["play", "pause", "load", "canPlayType"].every(m => typeof video[m] === "function") && "playbackRate" in video && "currentTime" in video);
+check("getVideoPlaybackQuality", () => typeof video.getVideoPlaybackQuality === "function");
+check("Media Source Extensions (MediaSource)", () => typeof MediaSource === "function");
+if (typeof MediaSource === "function") {
+  for (const [label, type] of Object.entries(types))
+    report("MSE isTypeSupported " + label, MediaSource.isTypeSupported(type) ? "PASS" : "FAIL");
+  report("ManagedMediaSource", typeof ManagedMediaSource === "function" ? "PASS" : "INFO", "optional");
+}
+report("Native HLS (application/vnd.apple.mpegurl)", video.canPlayType("application/vnd.apple.mpegurl") ? "PASS" : "INFO", "expected no; PS4Search uses hls.js via MSE");
+report("Native DASH (application/dash+xml)", video.canPlayType("application/dash+xml") ? "PASS" : "INFO", "expected no; PS4Search uses dash.js via MSE");
+check("Fullscreen API", () => typeof document.documentElement.requestFullscreen === "function" && "fullscreenEnabled" in document);
+report("document.fullscreenEnabled", document.fullscreenEnabled ? "PASS" : "INFO", String(document.fullscreenEnabled));
+check("Picture-in-Picture API", () => "requestPictureInPicture" in video, "optional");
+report("EME navigator.requestMediaKeySystemAccess", typeof navigator.requestMediaKeySystemAccess === "function" ? "PASS" : "FAIL",
+  typeof navigator.requestMediaKeySystemAccess === "function" ? "present: ClearKey only (see DRM page)" : "absent: the ClearKey shim was not installed");
+if (navigator.mediaCapabilities) navigator.mediaCapabilities.decodingInfo({type: "media-source", video: {contentType: 'video/mp4; codecs="avc1.640028"', width: 1920, height: 1080, bitrate: 5000000, framerate: 30}})
+  .then(info => report("mediaCapabilities 1080p30 H.264 (MSE)", info.supported ? "PASS" : "FAIL", "smooth=" + info.smooth + " powerEfficient=" + info.powerEfficient))
+  .catch(error => report("mediaCapabilities", "FAIL", error.message));
+</script>
+</body>
+</html>

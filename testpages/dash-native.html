@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>DASH (plain video element)</title><link rel="stylesheet" href="style.css"><script src="report.js"></script></head>
+<body>
+<h1>MPEG-DASH with a plain &lt;video&gt; element</h1>
+<p><a href="index.html">&larr; Back</a></p>
+<p id="summary"></p>
+<p class="note">No player library on this page. PS4Search should attach its bundled dash.js
+and play through Media Source Extensions. dash.js is large and JavaScript runs without a JIT,
+so allow 10&ndash;30 s to start.</p>
+<video id="v" controls muted autoplay playsinline src="https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd"></video>
+<script>
+const v = document.getElementById("v");
+watchVideo(v, "DASH");
+setTimeout(() => report("PS4Search attached dash.js", v.hasAttribute("data-ps4search-stream") ? "PASS" : "FAIL", v.currentSrc.slice(0, 40)), 20000);
+</script>
+</body>
+</html>

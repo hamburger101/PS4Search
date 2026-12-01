@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>DRM / EME</title><link rel="stylesheet" href="style.css"><script src="report.js"></script></head>
+<body>
+<h1>DRM / Encrypted Media Extensions</h1>
+<p><a href="index.html">&larr; Back</a></p>
+<p id="summary"></p>
+<p class="note">Expected in PS4Search: <b>org.w3.clearkey PASS</b> (PS4Search decrypts Common
+Encryption 'cenc' fragmented MP4 itself), and every other key system rejects cleanly (INFO).
+There is no licensed Widevine, PlayReady or FairPlay module for PS4 homebrew, so DRM-only
+services (Netflix, Disney+, Prime Video, Spotify) cannot play.</p>
+<script>
+const config = [{initDataTypes: ["cenc"], videoCapabilities: [{contentType: 'video/mp4; codecs="avc1.42E01E"'}], audioCapabilities: [{contentType: 'audio/mp4; codecs="mp4a.40.2"'}]}];
+if (typeof navigator.requestMediaKeySystemAccess !== "function") {
+  report("navigator.requestMediaKeySystemAccess", "FAIL", "absent: the ClearKey shim was not installed");
+} else {
+  navigator.requestMediaKeySystemAccess("org.w3.clearkey", config)
+    .then(access => access.createMediaKeys().then(keys => report("org.w3.clearkey", "PASS", "available; MediaKeys created (" + typeof keys.createSession + ")")))
+    .catch(error => report("org.w3.clearkey", "FAIL", error.name + ": " + error.message));
+  for (const system of ["com.widevine.alpha", "com.microsoft.playready", "com.apple.fps"]) {
+    navigator.requestMediaKeySystemAccess(system, config)
+      .then(access => report(system, "INFO", "unexpectedly available: " + access.keySystem))
+      .catch(error => report(system, "INFO", "not supported (" + error.name + "), as expected"));
+  }
+}
+</script>
+
+<h2>ClearKey playback (needs internet)</h2>
+<p class="note">Plays Axinom's public ClearKey test vector (1080p H.264, 'cenc') with Shaka Player.
+Software decoding on the interpreter may be slow at 1080p; the check passes once decrypted frames play.</p>
+<p><button id="play">Play ClearKey stream</button></p>
+<video id="video" controls width="640" height="360"></video>
+<script>
+const MANIFEST = "https://media.axprod.net/TestVectors/v7-MultiDRM-SingleKey/Manifest_1080p_ClearKey.mpd";
+const KEYS = {"9eb4050de44b4802932e27d75083e266": "166634c675823c235a4a9446fad52e4d"};
+document.getElementById("play").addEventListener("click", async () => {
+  const video = document.getElementById("video");
+  try {
+    await new Promise((resolve, reject) => { const s = document.createElement("script"); s.src = "https://cdn.jsdelivr.net/npm/shaka-player@4/dist/shaka-player.compiled.js"; s.onload = resolve; s.onerror = () => reject(Error("could not load Shaka")); document.head.appendChild(s); });
+    shaka.polyfill.installAll();
+    const player = new shaka.Player(); await player.attach(video);
+    player.configure({drm: {clearKeys: KEYS}, streaming: {bufferingGoal: 10}});
+    player.addEventListener("error", event => report("ClearKey playback", "FAIL", "Shaka error " + event.detail.code));
+    let reported = false;
+    video.addEventListener("timeupdate", () => { if (!reported && video.currentTime > 2) { reported = true; report("ClearKey playback", "PASS", "decrypted video is playing (" + video.videoWidth + "x" + video.videoHeight + ")"); } });
+    await player.load(MANIFEST); await video.play();
+  } catch (error) { report("ClearKey playback", "FAIL", String(error && (error.code || error.message) || error)); }
+});
+</script>
+</body>
+</html>

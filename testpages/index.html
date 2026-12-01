@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PS4Search test pages</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<h1>PS4Search test pages</h1>
+<p>Serve this folder from your PC (<code>python -m http.server 8000</code>) and open
+<code>http://&lt;PC-IP&gt;:8000/</code> in PS4Search. Each page reports PASS / FAIL / INFO.</p>
+<ol class="links">
+  <li><a href="es.html">Modern JavaScript (ES2015&ndash;ES2024) and web APIs</a></li>
+  <li><a href="media-support.html">Media capabilities: codecs, MSE, EME, Fullscreen API</a></li>
+  <li><a href="video-mp4.html">Progressive MP4 (H.264/AAC), HTML5 Video API and fullscreen</a></li>
+  <li><a href="hls-native.html">HLS: plain &lt;video src="*.m3u8"&gt; (PS4Search built-in hls.js)</a></li>
+  <li><a href="dash-native.html">MPEG-DASH: plain &lt;video src="*.mpd"&gt; (PS4Search built-in dash.js)</a></li>
+  <li><a href="players.html">Site-provided players: video.js, hls.js, Shaka Player (via MSE)</a></li>
+  <li><a href="eme.html">DRM / EME: ClearKey key system and encrypted playback</a></li>
+  <li><a href="tabs.html">20-tab test</a></li>
+</ol>
+<p class="note">External streams are public demo assets and may move or go offline. If one
+fails, try another stream URL before concluding playback is broken.</p>
+</body>
+</html>

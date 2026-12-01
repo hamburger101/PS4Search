@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>HLS (plain video element)</title><link rel="stylesheet" href="style.css"><script src="report.js"></script></head>
+<body>
+<h1>HLS with a plain &lt;video&gt; element</h1>
+<p><a href="index.html">&larr; Back</a></p>
+<p id="summary"></p>
+<p class="note">This page uses no player library. Gecko cannot play .m3u8 by itself, so PS4Search
+should attach its bundled hls.js and play the stream through Media Source Extensions
+(look for a <code>blob:</code> currentSrc).</p>
+<video id="v" controls muted autoplay playsinline src="https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"></video>
+<script>
+const v = document.getElementById("v");
+watchVideo(v, "HLS");
+setTimeout(() => report("PS4Search attached hls.js", v.hasAttribute("data-ps4search-stream") ? "PASS" : "FAIL", v.currentSrc.slice(0, 40)), 8000);
+</script>
+</body>
+</html>

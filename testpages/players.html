@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Site-provided JavaScript players</title><link rel="stylesheet" href="style.css"><script src="report.js"></script></head>
+<body>
+<h1>Site-provided JavaScript video players</h1>
+<p><a href="index.html">&larr; Back</a></p>
+<p id="summary"></p>
+<p class="note">These load player libraries from a public CDN, the way real websites do, and
+play through MSE. Start one at a time: each player costs memory and CPU.</p>
+<p>
+  <button data-player="hlsjs">hls.js (HLS)</button>
+  <button data-player="shaka">Shaka Player (DASH)</button>
+  <button data-player="videojs">video.js (HLS)</button>
+</p>
+<div id="stage"></div>
+<script>
+const HLS = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8";
+const DASH = "https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd";
+const load = src => new Promise((resolve, reject) => { const s = document.createElement("script"); s.src = src; s.onload = resolve; s.onerror = () => reject(new Error("load failed: " + src)); document.head.appendChild(s); });
+const fresh = () => { const stage = document.getElementById("stage"); stage.textContent = ""; const v = document.createElement("video"); v.controls = true; v.muted = true; v.playsInline = true; stage.appendChild(v); return v; };
+const players = {
+  async hlsjs() { await load("https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js"); const v = fresh(); watchVideo(v, "hls.js");
+    if (!Hls.isSupported()) return report("hls.js isSupported", "FAIL"); const h = new Hls(); h.loadSource(HLS); h.attachMedia(v); v.play().catch(() => {}); },
+  async shaka() { await load("https://cdn.jsdelivr.net/npm/shaka-player@4/dist/shaka-player.compiled.js"); const v = fresh(); watchVideo(v, "Shaka");
+    shaka.polyfill.installAll(); if (!shaka.Player.isBrowserSupported()) return report("Shaka isBrowserSupported", "FAIL");
+    const p = new shaka.Player(); await p.attach(v); await p.load(DASH); v.play().catch(() => {}); },
+  async videojs() { const css = document.createElement("link"); css.rel = "stylesheet"; css.href = "https://cdn.jsdelivr.net/npm/video.js@8/dist/video-js.min.css"; document.head.appendChild(css);
+    await load("https://cdn.jsdelivr.net/npm/video.js@8/dist/video.min.js"); const v = fresh(); v.className = "video-js"; watchVideo(v, "video.js");
+    const p = videojs(v); p.src({src: HLS, type: "application/x-mpegURL"}); p.play(); },
+};
+for (const button of document.querySelectorAll("[data-player]"))
+  button.onclick = () => players[button.dataset.player]().then(() => report(button.textContent + " started", "INFO"), e => report(button.textContent, "FAIL", e.message));
+</script>
+</body>
+</html>

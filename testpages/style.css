@@ -1,0 +1,10 @@
+body{font:18px/1.5 system-ui,sans-serif;margin:24px 5%;background:#10151f;color:#e8edf5}
+a{color:#7cb7ff}code{background:#1d2534;padding:1px 5px;border-radius:4px}
+h1{font-size:30px}.note{opacity:.75}
+.links li{margin:8px 0}
+table{border-collapse:collapse;width:100%;margin:12px 0}
+td,th{border-bottom:1px solid #2a3446;padding:6px 8px;text-align:left;vertical-align:top}
+.PASS{color:#4ade80;font-weight:700}.FAIL{color:#f87171;font-weight:700}.INFO{color:#fbbf24;font-weight:700}
+video{width:100%;max-width:960px;background:#000;display:block;margin:12px 0}
+button{font:inherit;padding:8px 16px;margin:4px;border-radius:8px;border:0;background:#2563eb;color:#fff}
+#summary{font-size:22px;font-weight:700}

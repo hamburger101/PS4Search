@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Modern JavaScript checks</title><link rel="stylesheet" href="style.css"><script src="report.js"></script></head>
+<body>
+<h1>Modern JavaScript and web APIs</h1>
+<p><a href="index.html">&larr; Back</a></p>
+<p id="summary"></p>
+<script>
+// ES2015
+syntax("ES2015 let/const, arrow functions, template literals", "let a=1;const b=x=>`${x}`;");
+syntax("ES2015 classes and extends", "class A{constructor(){}} class B extends A{static s(){}}");
+syntax("ES2015 destructuring, default and rest parameters", "const {a,...r}={a:1,b:2};function f(x=1,...y){}");
+syntax("ES2015 generators and for-of", "function* g(){yield 1} for(const x of g()){}");
+check("ES2015 Promise, Map, Set, WeakMap, Symbol", () => [Promise, Map, Set, WeakMap, Symbol].every(f => typeof f === "function"));
+check("ES2015 Proxy and Reflect", () => new Proxy({}, {get: () => 7}).x === 7 && typeof Reflect.ownKeys === "function");
+// ES2016-2019
+check("ES2016 Array.prototype.includes, exponent operator", () => [1, 2].includes(2) && new Function("return 2**10")() === 1024);
+syntax("ES2017 async/await", "async function f(){await 1}");
+check("ES2017 Object.entries/values, padStart", () => Object.entries({a: 1}).length === 1 && "1".padStart(3, "0") === "001");
+syntax("ES2018 object spread, async iteration", "const o={...{a:1}};async function f(){for await(const x of []){}}");
+check("ES2019 flat/flatMap, Object.fromEntries", () => [[1], [2]].flat().length === 2 && Object.fromEntries([["a", 1]]).a === 1);
+// ES2020-2024
+syntax("ES2020 optional chaining and nullish coalescing", "const a=null;a?.b??1;");
+check("ES2020 BigInt, Promise.allSettled, globalThis", () => typeof BigInt(1) === "bigint" && typeof Promise.allSettled === "function" && typeof globalThis === "object");
+check("ES2021 String.replaceAll, logical assignment, WeakRef", () => "aa".replaceAll("a", "b") === "bb" && typeof WeakRef === "function" && new Function("let a=null;a??=2;return a")() === 2);
+syntax("ES2022 class fields, private methods, static blocks", "class A{#x=1;#m(){} static{} has(o){return #x in o}}");
+check("ES2022 Array.at, Object.hasOwn, Error cause", () => [1, 2].at(-1) === 2 && Object.hasOwn({a: 1}, "a") && new Error("x", {cause: 1}).cause === 1);
+check("ES2023 findLast, toSorted, toReversed", () => [1, 2, 3].findLast(x => x < 3) === 2 && [3, 1].toSorted()[0] === 1);
+check("ES2024 Object.groupBy, Promise.withResolvers", () => typeof Object.groupBy === "function" && typeof Promise.withResolvers === "function");
+report("ES2025 Set methods, Iterator helpers", typeof new Set().union === "function" && typeof Iterator === "function" ? "PASS" : "INFO", "newest features; optional");
+// Modules and dynamic import
+const moduleScript = document.createElement("script");
+moduleScript.type = "module";
+moduleScript.textContent = "window.__moduleOk = true; await Promise.resolve(); window.__tla = true;";
+document.head.appendChild(moduleScript);
+syntax("Dynamic import() syntax", "return import('data:text/javascript,')");
+// Web platform APIs used by modern sites
+check("fetch, AbortController, ReadableStream", () => typeof fetch === "function" && typeof AbortController === "function" && typeof ReadableStream === "function");
+check("Web Workers", () => typeof Worker === "function");
+check("WebSocket constructor", () => typeof WebSocket === "function", "constructor only; OrbisFox reports a known connection problem");
+check("IndexedDB, localStorage", () => typeof indexedDB === "object" && typeof localStorage === "object");
+check("Custom Elements, Shadow DOM", () => typeof customElements === "object" && typeof document.createElement("div").attachShadow === "function");
+check("IntersectionObserver, ResizeObserver, MutationObserver", () => [IntersectionObserver, ResizeObserver, MutationObserver].every(f => typeof f === "function"));
+check("Intl.DateTimeFormat, Intl.Segmenter", () => typeof Intl.DateTimeFormat === "function" && typeof Intl.Segmenter === "function");
+check("structuredClone, queueMicrotask, TextEncoder", () => typeof structuredClone === "function" && typeof queueMicrotask === "function" && typeof TextEncoder === "function");
+check("CSS.supports grid, :has()", () => CSS.supports("display", "grid") && CSS.supports("selector(:has(a))"));
+report("WebAssembly", typeof WebAssembly === "object" ? "PASS" : "INFO", typeof WebAssembly === "object" ? "available" : "disabled in this build (no JIT)");
+setTimeout(() => {
+  report("ES modules", window.__moduleOk ? "PASS" : "FAIL");
+  report("Top-level await in modules", window.__tla ? "PASS" : "FAIL");
+}, 500);
+</script>
+</body>
+</html>
