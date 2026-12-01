@@ -84,6 +84,21 @@ test("update flow: check, download, verify, ready", async () => {
   assert.equal(updater.due(true), false, "no further checks once an update is ready");
 });
 
+test("a verified download from before a restart is reused; a stale one is replaced", async () => {
+  const io = withLog(fakeIO({manifestText: signEnvelope(manifest(), pem)}));
+  let downloads = 0; const download = io.download;
+  io.download = async (...args) => { ++downloads; return download(...args); };
+  io.existing = async name => io.files.has("/data/pkg/" + name) ? "/data/pkg/" + name : null;
+  io.files.set("/data/pkg/PS4Search-0.2.0.pkg", PKG);
+  let status = await new Update.Updater({config, web, io}).check();
+  assert.equal(status.state, "ready"); assert.equal(status.readyPath, "/data/pkg/PS4Search-0.2.0.pkg");
+  assert.equal(downloads, 0, "a verified earlier download is not fetched again");
+  const stale = Buffer.from(PKG); stale[3] ^= 1; io.files.set("/data/pkg/PS4Search-0.2.0.pkg", stale);
+  status = await new Update.Updater({config, web, io}).check();
+  assert.equal(status.state, "ready"); assert.equal(downloads, 1, "a file that fails verification is downloaded again");
+  assert.deepEqual(io.files.get("/data/pkg/PS4Search-0.2.0.pkg"), PKG);
+});
+
 test("a corrupted download is deleted and never marked ready", async () => {
   const bad = Buffer.from(PKG); bad[5] ^= 1;
   const io = withLog(fakeIO({body: bad, manifestText: signEnvelope(manifest(), pem)}));

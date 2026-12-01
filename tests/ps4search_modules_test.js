@@ -49,15 +49,29 @@ test("shrinkTo keeps the active tab under memory pressure", () => {
   assert.deepEqual(Tabs.shrinkTo(list, 3, "a"), []);
 });
 
-test("stripWindow shows three consecutive tabs around the active one", () => {
+test("stripWindow is a wrapping previous/active/next carousel", () => {
   const ids = ["t0", "t1", "t2", "t3", "t4", "t5"];
-  assert.deepEqual(Tabs.stripWindow(ids, "t0"), ["t0", "t1", "t2"]);
+  assert.deepEqual(Tabs.stripWindow(ids, "t0"), ["t5", "t0", "t1"]);
   assert.deepEqual(Tabs.stripWindow(ids, "t3"), ["t2", "t3", "t4"]);
-  assert.deepEqual(Tabs.stripWindow(ids, "t5"), ["t3", "t4", "t5"]);
+  assert.deepEqual(Tabs.stripWindow(ids, "t5"), ["t4", "t5", "t0"]);
   assert.deepEqual(Tabs.stripWindow(["a", "b"], "b"), ["a", "b"]);
+  assert.deepEqual(Tabs.stripWindow(["a", "b", "c"], "a"), ["a", "b", "c"]);
 });
 
-test("session round-trips 20 tabs with scroll and zoom, drops unsafe entries", () => {
+// The native layer's L1/R1 rule (src/native_chrome.cpp): step within the
+// strip's slots from the active (or pending) tab, wrapping inside the strip.
+test("L1/R1 through the strip visits every tab in order, both ways", () => {
+  const ids = Array.from({length: 20}, (_, i) => "t" + i);
+  const press = (active, delta) => {
+    const strip = Tabs.stripWindow(ids, active), index = strip.indexOf(active);
+    return strip[(index + (delta < 0 ? strip.length - 1 : 1)) % strip.length];
+  };
+  let tab = "t0";
+  for (let i = 1; i <= 20; ++i) { tab = press(tab, 1); assert.equal(tab, ids[i % 20]); }
+  for (let i = 19; i >= 0; --i) { tab = press(tab, -1); assert.equal(tab, ids[i]); }
+});
+
+test("session round-trips 20 tabs with scroll and zoom, drops unsafe and duplicate entries", () => {
   const entries = Array.from({length: 25}, (_, i) => ({url: "https://site" + i + ".example/", title: "Site " + i, scrollX: 0, scrollY: i * 10, zoom: 110}));
   entries.splice(3, 0, {url: "javascript:alert(1)"}, {url: "https://u:p@x.example/"}, {url: entries[0].url});
   const parsed = Tabs.parseSession(Tabs.serializeSession(entries));

@@ -20,7 +20,7 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 | H.264 / AAC (also VP9, Opus, VP8, Vorbis, FLAC, MP3) | **Yes**, software decoding |
 | HLS | **Yes, through MSE.** Sites that ship hls.js, video.js or Shaka just work. For plain `<video src="….m3u8">`, PS4Search attaches its bundled hls.js. |
 | MPEG-DASH | **Yes, through MSE.** Site players such as dash.js and Shaka work. Plain `<video src="….mpd">` gets PS4Search's bundled dash.js. |
-| Fullscreen playback | **Yes.** Fullscreen API, with controller controls: Triangle play/pause, L1/R1 seek 10 s. |
+| Fullscreen playback | **Yes.** Fullscreen API, with controller controls: Triangle play/pause, L1/R1 seek 10 s, plus an on-screen display of the play state and position. They work on embedded players (iframes) too. |
 | JavaScript video players (video.js, Shaka, hls.js, Plyr, JW Player) | Expected to work through MSE. See `testpages/players.html`. |
 | EME / DRM (Widevine, PlayReady, FairPlay) | **Not possible.** No licensed Widevine CDM exists for PS4/FreeBSD, and Sony's PlayReady is a private system library. Netflix, Disney+, Prime Video and Spotify will not play. |
 | EME ClearKey (`org.w3.clearkey`) | **Yes.** Gecko's own ClearKey module needs a plugin process, which this single-process build can't start. So PS4Search implements the EME API in page script and decrypts Common Encryption (`cenc`, AES-128-CTR) fragmented MP4 before it reaches MSE. It uses WebCrypto on HTTPS pages and software AES elsewhere. It works with dash.js and Shaka ClearKey streams. `cbcs` (common in HLS) is refused with a clear error. |
@@ -33,7 +33,8 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 - 20 tabs, plus an **All tabs** grid (Options › All tabs). The grid shows which tabs are loaded, suspended or playing.
 - **Website mode**: Standard / Desktop sites / Mobile sites. Mobile sites are lighter and faster on PS4.
 - **Tabs kept loaded** setting (1–3), to trade memory for instant switching.
-- Session restore of all 20 tabs. Only one loads at startup.
+- Session restore of all 20 tabs, with scroll position and zoom. Only one loads at startup.
+- Its own profile (`/data/orbisfox/ps4search-profile`), so it can be installed next to OrbisFox without sharing bookmarks, history or tabs.
 - **Auto-update** (Settings › Updates): checks once a day, downloads signed updates to `/data/pkg` in the background, verifies them, and tells you when one is ready to install.
 - Built-in HLS/DASH playback for plain media elements, and controller video controls in fullscreen.
 - ClearKey-encrypted video through EME (dash.js, Shaka and other ClearKey players).
@@ -98,7 +99,7 @@ SDK, Gecko, Rust, LLVM runtimes and FFmpeg sources (hash-checked). No proprietar
 | Circle | Back out / Escape |
 | Square | Address bar / keyboard |
 | Triangle | Reload; **play/pause in fullscreen** |
-| L1 / R1 | Previous / next tab; **seek 10 s in fullscreen** |
+| L1 / R1 | Previous / next tab (wraps from the last tab to the first); **seek 10 s in fullscreen** |
 | L2 / R2 | Back / forward (R2 = Enter while typing) |
 | R3 | Middle click (open link in a background tab) |
 | Options | Menu (All tabs, bookmarks, history, settings…) |

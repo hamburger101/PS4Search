@@ -152,6 +152,36 @@ test("memory pressure suspends background tabs; live limit setting applies", () 
   ]});
 });
 
+test("only low-memory notices count; heap-minimize never pins the limit", () => {
+  harness({steps: [
+    t => { assert(t.actions.newTab()); assert(t.actions.newTab()); assert.equal(t.live(), 3); },
+    t => { t.observers["memory-pressure"].observe(null, "memory-pressure", "heap-minimize"); },
+    t => { assert.equal(t.actions.liveTabs().pressured, false); assert.equal(t.live(), 3); },
+    t => { t.observers["memory-pressure"].observe(null, "memory-pressure", "low-memory-ongoing"); },
+    t => { assert.equal(t.actions.liveTabs().pressured, true); assert.equal(t.live(), 1); },
+  ]});
+});
+
+test("muted autoplay does not pin a tab in memory", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://news.example/")); t.elements.get("content").nav.media = [{paused: false, ended: false, muted: true, volume: 1}]; },
+    t => { for (let i = 0; i < 3; ++i) assert(t.actions.newTab()); },
+    t => { assert(!t.elements.has("content"), "a tab with only muted video is suspended like any other"); assert.equal(t.live(), 3); },
+  ]});
+});
+
+test("session: tab changes save at once, scroll-only changes are throttled", () => {
+  const settings = JSON.stringify({searchEngine: "google", cursorSpeed: 1, restoreSession: true});
+  const ticks = (t, n) => { for (let i = 0; i < n; ++i) t.doTick(); };
+  const saved = t => JSON.parse(t.sessionPrefs);
+  harness({settings, steps: [
+    t => { assert(t.actions.navigate("https://a.example/")); ticks(t, 31); },
+    t => { same(saved(t).map(e => [e.url, e.scrollY]), [["https://a.example/", 0]]); t.elements.get("content").contentWindow.scrollY = 500; ticks(t, 61); },
+    t => { same(saved(t).map(e => e.scrollY), [0], "scrolling alone does not rewrite prefs every second"); assert(t.actions.newTab()); assert(t.actions.navigate("https://b.example/")); ticks(t, 31); },
+    t => { const entries = saved(t); same(entries.map(e => e.url), ["https://a.example/", "https://b.example/"]); assert.equal(entries[0].scrollY, 500, "a real change saves the current scroll too"); },
+  ]});
+});
+
 test("closing the active tab with a suspended neighbour stays within three contexts", () => {
   harness({steps: [
     t => { for (let i = 0; i < 5; ++i) assert(t.actions.newTab()); assert(t.actions.selectTab("content-1")); assert.equal(t.live(), 3); },

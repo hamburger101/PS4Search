@@ -3817,13 +3817,15 @@ index 0000000..8726f9a
 @@ -0,0 +1 @@
 +{"version":"0.1.0","manifestURL":"","publicKey":""}
 diff --git a/gecko/orbisfox/fixtures/browser-shell-host.js b/gecko/orbisfox/fixtures/browser-shell-host.js
-index 3b4d1d8..24acab4 100644
+index 3b4d1d8..901995a 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-host.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-host.js
-@@ -167,6 +167,10 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -166,7 +166,11 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+   let keyboardReleasePending=false,pointerRequested=true;
    let lastX=host.cursorX,lastY=host.cursorY,lastButtons=0,lastDiagnostics="",diagnosticText="",lastNativeScene="";
    const tabs=[],started=Date.now();let tabMutation=false,bookmarks=null,history=null,settings=null,settingsAvailable=false;
-   let closedTabs=null,lastSecurity=null,pendingSession=null,webWasReady=false,lastSession=null,sessionFailures=0;
+-  let closedTabs=null,lastSecurity=null,pendingSession=null,webWasReady=false,lastSession=null,sessionFailures=0;
++  let closedTabs=null,lastSecurity=null,pendingSession=null,webWasReady=false,lastSession=null,lastSessionStructure=null,lastSessionWrite=0,sessionFailures=0;
 +  // PS4Search: up to 20 tabs; at most MAX_LIVE_TABS (3) own a content context.
 +  // Suspended tabs keep only address/title/zoom/scroll and reload on select.
 +  let governor=null,media=null,unobserveMemory=null,pendingShrink=false,updater=null,lastUpdateRevision=-1,unobserveEME=null;
@@ -3853,7 +3855,7 @@ index 3b4d1d8..24acab4 100644
      }catch(error){host.log("Browser UI: settings unavailable: "+String(error).slice(0,160));}
    };
    // "Open previous tabs": persist open web tabs only while the option is on,
-@@ -208,10 +218,13 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -208,13 +218,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      if(!settingsAvailable||(!force&&sessionFailures>=4))return;
      // A loading tab is saved by the address it is loading. Entries stay
      // within the limits sessionURLs accepts so one long URL cannot void all.
@@ -3864,14 +3866,21 @@ index 3b4d1d8..24acab4 100644
 +    // PS4Search: all 20 tabs (live and suspended) with title, scroll and zoom.
 +    const entries=[];if(settings.snapshot().restoreSession)for(const tab of tabs){
 +      if(!tab.element&&tab.saved){entries.push({...tab.saved,zoom:tab.zoom});continue;}
-+      const url=tab.model.busy?tab.model.requested:tab.model.location;let scrollX=0,scrollY=0;
-+      try{const win=tab.element?.contentWindow;scrollX=Math.round(win?.scrollX||0);scrollY=Math.round(win?.scrollY||0);}catch(_){}
++      const url=tab.model.busy?tab.model.requested:tab.model.location;const {scrollX,scrollY}=scrollOf(tab);
 +      entries.push({url,title:tab.model.title,scrollX,scrollY,zoom:tab.zoom});}
 +    const serialized=PS4SearchTabs.serializeSession(entries);if(serialized===lastSession)return;
++    // Saving rewrites the whole prefs file (bookmarks and history included):
++    // tab changes save at once, scroll-only changes at most every 30 s.
++    const structure=PS4SearchTabs.serializeSession(entries.map(entry=>({...entry,scrollX:0,scrollY:0})));
++    if(!force&&structure===lastSessionStructure&&Date.now()-lastSessionWrite<30000)return;
      let service=null,branch=null,previous=null;
      try{service=browserPrefs();branch=service.getBranch("orbisfox.browser.");previous=branch.getStringPref("session","[]");
-       branch.setStringPref("session",serialized);savePreferences(service);lastSession=serialized;}
-@@ -223,12 +236,14 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+-      branch.setStringPref("session",serialized);savePreferences(service);lastSession=serialized;}
++      branch.setStringPref("session",serialized);savePreferences(service);lastSession=serialized;lastSessionStructure=structure;lastSessionWrite=Date.now();}
+     catch(error){if(branch&&previous!==null)try{branch.setStringPref("session",previous);}catch(_){}
+       ++sessionFailures;host.log("Browser UI: session save failed: "+String(error).slice(0,160));}
+   };
+@@ -223,12 +239,16 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
    // network/TLS probes pass. Restore tabs or the custom home page then.
    const webBecameReady=()=>{
      const first=tabs[0],untouched=first&&!first.closed&&first.model.requested===OrbisFoxShellModel.HOME&&!first.model.busy;
@@ -3886,13 +3895,15 @@ index 3b4d1d8..24acab4 100644
 +      // The first tab loads now; the rest are restored suspended so startup
 +      // memory stays at one page until the user selects another tab.
 +      for(const [index,entry] of entries.entries()){
-+        if(index===0&&untouched){first.restoreScroll={x:entry.scrollX,y:entry.scrollY};if(load(entry.url,first))++opened;}
++        if(index===0&&untouched){first.restoreScroll={x:entry.scrollX,y:entry.scrollY};
++          if(entry.zoom&&entry.zoom!==first.zoom)try{first.zoom=entry.zoom;const context=first.element?.frameLoader?.browsingContext;if(context)context.fullZoom=first.zoom/100;}catch(_){}
++          if(load(entry.url,first))++opened;}
 +        else if(tabs.length<OrbisFoxShellModel.MAX_TABS&&tabAction(()=>newTab(entry.url,null,true,{suspended:entry})))++opened;}
 +      host.log("Browser UI: restored "+opened+" of "+entries.length+" previous web tabs (one live, others suspended)");}
      else if(untouched&&settings.snapshot().homePage)load(settings.snapshot().homePage,first);
    };
    const initializeBookmarks=()=>{
-@@ -350,6 +365,8 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -350,14 +370,23 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      if(!bc||bc.isContent!==true||bc.useRemoteTabs||bc.useRemoteSubframes)throw new Error("Separate nonremote content context required");
      tab.nav=e.docShell.QueryInterface(Ci.nsIWebNavigation);tab.progress=e.docShell.QueryInterface(Ci.nsIWebProgress);
      e.addEventListener?.('DOMContentLoaded',event=>observeNetworking(event.originalTarget||event.target,tab),true);
@@ -3901,33 +3912,71 @@ index 3b4d1d8..24acab4 100644
      tab.listener={
        onStateChange(web,request,flags,status){
          if(tab.closed||web.DOMWindow!==e.contentWindow||!(flags&Ci.nsIWebProgressListener.STATE_IS_DOCUMENT))return;
-@@ -358,6 +375,11 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+-        if(flags&Ci.nsIWebProgressListener.STATE_START){tab.model.busy=true;tab.model.message="Loading…";tab.model.issuer="";tab.tlsSecure=false;}
++        if(flags&Ci.nsIWebProgressListener.STATE_START){tab.formDirty=false;tab.model.busy=true;tab.model.message="Loading…";tab.model.issuer="";tab.tlsSecure=false;}
+         if(flags&Ci.nsIWebProgressListener.STATE_STOP){
            tab.model.stopped(status,tab.nav?.document?.documentURI);host.log("Browser UI: tab="+tab.id+" content document stop status=0x"+(status>>>0).toString(16));
            tab.securityDirty=true;reportPageResources(tab);
            if((status>>>0)===0)recordVisit(tab);
 +          // PS4Search: restore a resumed tab's scroll position once, then look
 +          // for manifests that failed before the error listener saw them.
-+          if((status>>>0)===0&&tab.restoreScroll){const position=tab.restoreScroll;tab.restoreScroll=null;
-+            try{if(position.x||position.y)e.contentWindow.scrollTo(position.x,position.y);}catch(_){}}
++          // A failed or aborted reload drops the position, so a later page in
++          // this tab never jumps to it.
++          if(tab.restoreScroll){const position=tab.restoreScroll;tab.restoreScroll=null;
++            if((status>>>0)===0)try{if(position.x||position.y)e.contentWindow.scrollTo(position.x,position.y);}catch(_){}}
 +          if((status>>>0)===0&&gates().web)try{media?.scan(tab.nav?.document);}catch(error){host.log("PS4Search media scan: "+String(error).slice(0,160));}
            if(request&&/^https:\/\//.test(tab.model.requested))try{
              const channel=request.QueryInterface(Ci.nsIChannel),info=channel.securityInfo;
              if(info){const tls=info.QueryInterface(Ci.nsITransportSecurityInfo);
-@@ -386,18 +408,69 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -386,18 +415,107 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      host.log("Browser UI: tab="+tab.id+" genuine separate nonremote context bound");
      if(tab.pending!==null){const pending=tab.pending;tab.pending=null;load(pending,tab);}return true;
    };
 +  // ---- PS4Search tab suspension -------------------------------------------
++  // Media elements of a page, bounded (8 per document, 2 frame levels, 24 in
++  // all): the top document plus same-process iframes, so embedded players
++  // (video sites' iframe embeds) count too. The fullscreen element's own media
++  // comes first, following fullscreen iframes like the fullscreen controller.
++  const pageMedia=document=>{
++    const found=[],seen=new Set();
++    const add=list=>{for(const media of list){if(found.length>=24)return;if(media&&!seen.has(media)){seen.add(media);found.push(media);}}};
++    const query=(node,selector)=>{try{return [...(node?.querySelectorAll?.(selector)||[])].slice(0,8);}catch(_){return [];}};
++    const collect=(doc,depth)=>{
++      if(!doc||depth>2)return;add(query(doc,"video,audio"));
++      for(const frame of query(doc,"iframe")){let child=null;try{child=frame.contentDocument;}catch(_){}if(child&&child!==doc)collect(child,depth+1);}
++    };
++    let doc=document,leaf=null;
++    for(let depth=0;depth<8;++depth){const element=doc?.fullscreenElement;if(!element)break;leaf=element;const child=element.contentDocument;if(!child||child===doc||!child.fullscreenElement)break;doc=child;}
++    if(leaf){if(["video","audio"].includes(leaf.localName))add([leaf]);add(query(leaf,"video,audio"));if(leaf.contentDocument)collect(leaf.contentDocument,1);}
++    const inFullscreen=found.length;collect(document,0);found.inFullscreen=inFullscreen;return found;
++  };
++  // Controller media commands act on the fullscreen video when there is one
++  // (never on, say, a muted ad elsewhere on the page), else on the first
++  // element matching `choose`, else the first media element.
++  const activeMedia=(document,choose)=>{
++    const list=pageMedia(document),scope=list.inFullscreen?list.slice(0,list.inFullscreen):list;
++    return scope.find(choose)||scope[0]||null;
++  };
 +  // A tab is protected from suspension while it is active, being edited or
-+  // playing media. Only the top document is inspected (bounded, no polling).
-+  const playing=tab=>{try{return [...(tab.nav?.document?.querySelectorAll?.("video,audio")||[])].slice(0,8).some(m=>!m.paused&&!m.ended);}catch(_){return false;}};
-+  const isProtected=tab=>!tab||tab===active||tab===textTarget?.tab||playing(tab);
++  // playing media (bounded inspection, no polling).
++  // Only audible playback counts: muted autoplay (hero videos, ads) must not
++  // pin a tab in memory.
++  const audible=m=>!m.paused&&!m.ended&&m.muted!==true&&m.volume!==0;
++  const playing=tab=>{try{return pageMedia(tab.nav?.document).some(audible);}catch(_){return false;}};
++  const scrollOf=tab=>{
++    if(tab.restoreScroll)return {scrollX:tab.restoreScroll.x||0,scrollY:tab.restoreScroll.y||0};
++    try{const win=tab.element?.contentWindow;return {scrollX:Math.round(win?.scrollX||0),scrollY:Math.round(win?.scrollY||0)};}catch(_){return {scrollX:0,scrollY:0};}
++  };
++  // Edited forms and the opener of the active popup (OAuth-style flows need
++  // window.opener) are protected too.
++  const isProtected=tab=>!tab||tab===active||tab===textTarget?.tab||tab.formDirty===true||active?.opener===tab||playing(tab);
++  const cachedPlaying=tab=>{const now=Date.now();if(!tab.playingAt||now-tab.playingAt>1000){tab.playingAt=now;tab.playingNow=playing(tab);}return tab.playingNow;};
 +  const liveSnapshot=()=>tabs.map(tab=>({id:tab.id,live:!!tab.element,lastActive:tab.lastActive||tab.created}));
 +  const liveCount=()=>tabs.filter(tab=>tab.element).length;
 +  const effectiveLimit=()=>governor?governor.limit():PS4SearchTabs.clampLive(settings.snapshot().liveTabs);
 +  const suspendTab=(tab,reason="limit")=>{
 +    if(!tab||tab.closed||!tab.element||tab===active)return false;
-+    let scrollX=0,scrollY=0;try{const win=tab.element.contentWindow;scrollX=Math.round(win?.scrollX||0);scrollY=Math.round(win?.scrollY||0);}catch(_){}
++    const {scrollX,scrollY}=scrollOf(tab);
 +    const url=tab.model.busy?tab.model.requested:tab.model.location;
 +    tab.saved={url,title:tab.model.title,scrollX,scrollY};
 +    if(tab.progress&&tab.listener)try{tab.progress.removeProgressListener(tab.listener);}catch(error){host.log("ERROR: suspend listener cleanup: "+error);}
@@ -3962,6 +4011,8 @@ index 3b4d1d8..24acab4 100644
 -    if(!tab)throw new Error("Unknown tab");host.setPointerInputEnabled(false);textTarget=null;active=tab;lastScroll="";
 -    ui.selectContent(id);host.setPointerInputEnabled(true);host.log("Browser UI: selected real tab "+id);return true;
 +    if(!tab)throw new Error("Unknown tab");if(!tab.element)resumeTab(tab);
++    // The tab being left was in use until now (least-recently-used order).
++    if(active&&active!==tab)active.lastActive=Date.now();
 +    host.setPointerInputEnabled(false);textTarget=null;active=tab;tab.lastActive=Date.now();lastScroll="";
 +    ui.selectContent(id);host.setPointerInputEnabled(true);host.log("Browser UI: selected real tab "+id);enforceLimit();return true;
    });
@@ -3980,17 +4031,20 @@ index 3b4d1d8..24acab4 100644
 +    if(tabs.length)ensureRoom(active?.id);
      const id=tabs.length===0?"content":"content-"+(++serial),element=tabs.length===0?ui.contentElement():ui.createContent(id,openWindowInfo);
 -    const tab={id,element,model:new OrbisFoxShellModel.State(),nav:null,progress:null,listener:null,pending:initial,beforeLoad:null,reported:false,closed:false,created:Date.now(),zoom:settings.snapshot().defaultZoom||100};
-+    const tab={id,element,model:new OrbisFoxShellModel.State(),nav:null,progress:null,listener:null,pending:initial,beforeLoad:null,reported:false,closed:false,created:Date.now(),lastActive:Date.now(),zoom:settings.snapshot().defaultZoom||100};
-     const previous=active;tabs.push(tab);
+-    const previous=active;tabs.push(tab);
 -    try {if(background&&previous)ui.selectContent(previous.id);else if(!selectTab(id))throw new Error("Unable to select new tab");bindTab(tab);const context=element.frameLoader?.browsingContext;if(context)context.fullZoom=tab.zoom/100;return tab;}
 -    catch(error){tabs.splice(tabs.indexOf(tab),1);dispose(tab);active=previous;if(previous)ui.selectContent(previous.id);throw error;}
++    const tab={id,element,model:new OrbisFoxShellModel.State(),nav:null,progress:null,listener:null,pending:initial,beforeLoad:null,reported:false,closed:false,created:Date.now(),lastActive:Date.now(),zoom:settings.snapshot().defaultZoom||100};
++    const previous=active;if(openWindowInfo&&previous)tab.opener=previous;tabs.push(tab);
 +    try {if(background&&previous)ui.selectContent(previous.id);else if(!selectTab(id))throw new Error("Unable to select new tab");bindTab(tab);const context=element.frameLoader?.browsingContext;if(context)context.fullZoom=tab.zoom/100;
-+      if(background)enforceLimit();return tab;}
++      // Background tabs: enforce the live limit on a later tick, after the
++      // caller has bound the tab and started its load (popup() binds it).
++      if(background)pendingShrink=true;return tab;}
 +    catch(error){tabs.splice(tabs.indexOf(tab),1);dispose(tab);active=previous;if(previous?.element)ui.selectContent(previous.id);throw error;}
    };
    const closeStep=(phase,operation)=>{
      let start=null;try{if(host.diagnosticsEnabled===true)start=chrome.docShell.domWindow.performance.now();}catch(_){}
-@@ -417,8 +490,12 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -417,8 +535,12 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      if(ui.isEditing())throw new Error("Finish editing before closing a tab");if(tabs.length<=1)throw new Error("Keep one real tab; use Exit to close browser");
      const index=tabs.findIndex(t=>t.id===id);if(index<0)throw new Error("Unknown tab");const tab=tabs[index];
      const selected=tab===active;closedTabs.push(tab.model.location,tab.model.title);tab.closed=true;tabs.splice(index,1);
@@ -4005,7 +4059,17 @@ index 3b4d1d8..24acab4 100644
    });
    const validField=field=>field?.isConnected&&field.ownerDocument?.nodePrincipal.isSystemPrincipal===false&&!field.disabled&&!field.readOnly&&
      (field.localName==="textarea"||field.localName==="input"&&["text","search","email","url","tel","password"].includes(field.type));
-@@ -508,8 +585,44 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -486,6 +608,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+     target.field.focus();target.field.select();
+     const enabled=target.document.defaultView.windowUtils.sendContentCommandEvent("insertText",null,text);
+     if(!enabled)throw new Error("Real content editor rejected text input");
++    // Typed page text marks the tab as holding an edited form until it
++    // navigates, so suspension cannot discard it.
++    target.tab.formDirty=true;
+     textTarget=null;host.log("Browser UI: trusted content-editor text command applied; no text logged");return true;
+   });
+   const popup=(uri,info,where,flags,principal,policy,loadNow=false,referrer=null)=>{
+@@ -508,8 +633,44 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      return tab;
      } finally {tabMutation=false;}
    };
@@ -4051,7 +4115,7 @@ index 3b4d1d8..24acab4 100644
      host.setDiagnosticsEnabled?.(host.diagnosticsEnabled===true);
      controls=new OrbisFoxShellModel.Controller();chrome=host.createChromeBrowser(1280,720);
      chrome.loadURI(io.newURI(CHROME),{triggeringPrincipal:ssm.getSystemPrincipal()});
-@@ -533,6 +646,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -533,6 +694,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
            const candidate=win.wrappedJSObject.OrbisFoxShell;
            if(!candidate?.ready||!candidate.contentElement()?.docShell){if(Date.now()-started>15000)throw new Error("Chrome/content readiness timeout");return;}
            ui=candidate;
@@ -4059,25 +4123,34 @@ index 3b4d1d8..24acab4 100644
            ui.bind({navigate:text=>action(()=>load(text==="home"?homeTarget():OrbisFoxShellModel.navigationText(text,settings.snapshot().searchEngine))),search:text=>action(()=>load(OrbisFoxShellModel.homeAddress(text,settings.snapshot().searchEngine))),
              settings:()=>({...settings.snapshot(),diagnostics:host.diagnosticsEnabled===true}),
              setDiagnostics:value=>action(()=>{host.setDiagnosticsEnabled(value===true);return true;}),
-@@ -542,11 +656,24 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -542,11 +704,33 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
                // the old default (and the current tab); manual zooms are kept.
                if(changes.defaultZoom!==undefined)for(const tab of tabs){const context=tab.element?.frameLoader?.browsingContext;
                  if(context&&(tab===active||tab.zoom===oldZoom)){tab.zoom=changes.defaultZoom;context.fullZoom=tab.zoom/100;}}
 -              if(changes.restoreSession!==undefined){lastSession=null;if(!changes.restoreSession)saveSession(true);}return true;}),
-+              if(changes.restoreSession!==undefined){lastSession=null;if(!changes.restoreSession)saveSession(true);}
++              if(changes.restoreSession!==undefined){lastSession=lastSessionStructure=null;if(!changes.restoreSession)saveSession(true);}
 +              if(changes.liveTabs!==undefined)pendingShrink=true;if(changes.autoUpdate!==undefined)updater?.setMode(changes.autoUpdate);return true;}),
 +            updateStatus:()=>updater?.status()||{state:"unconfigured",message:"Updates are unavailable in this build",current:"",mode:settings.snapshot().autoUpdate,configured:false,available:null,progress:null,readyPath:null,lastCheck:0,revision:0},
 +            checkUpdates:()=>{if(!updater?.configured||!gates().web)return false;updater.check({userInitiated:true}).catch(()=>{});return true;},
 +            // PS4Search tab overview: every open tab, live or suspended.
 +            tabList:()=>tabs.map(tab=>({id:tab.id,title:tab.model.title,location:tab.model.location,live:!!tab.element,active:tab===active,
-+              playing:!!tab.element&&playing(tab),favicon:icons.request(tab.model.location,tab.nav?.document)})),
++              playing:!!tab.element&&cachedPlaying(tab),favicon:icons.request(tab.model.location,tab.nav?.document)})),
 +            liveTabs:()=>({live:liveCount(),limit:effectiveLimit(),max:PS4SearchTabs.MAX_LIVE_TABS,tabs:tabs.length,maxTabs:OrbisFoxShellModel.MAX_TABS,pressured:governor?.pressured===true}),
 +            seekMedia:delta=>action(()=>{
 +              const document=active?.nav?.document;if(!gates().web||document?.nodePrincipal?.isSystemPrincipal!==false||![-10,10].includes(delta))throw Error('No active web media');
-+              const media=[...(document.querySelectorAll('video,audio')||[])].slice(0,8).find(element=>!element.paused)||document.querySelector('video,audio');
++              const media=activeMedia(document,element=>!element.paused);
 +              if(!media||!Number.isFinite(media.currentTime))throw Error('No media element on this page');
-+              const end=Number.isFinite(media.duration)?media.duration:media.currentTime+delta;
-+              media.currentTime=Math.max(0,Math.min(end,media.currentTime+delta));return true;}),
++              // Clamp to the seekable range, so live streams stay inside their
++              // DVR window instead of seeking past the live edge.
++              let start=0,end=Number.isFinite(media.duration)?media.duration:media.currentTime+delta;
++              try{const ranges=media.seekable;if(ranges?.length){start=ranges.start(0);end=ranges.end(ranges.length-1);}}catch(_){}
++              media.currentTime=Math.max(start,Math.min(end,media.currentTime+delta));return true;}),
++            // Fullscreen on-screen display: the state of the media the controller acts on.
++            mediaState:()=>{
++              try{const document=active?.nav?.document;if(!gates().web||document?.nodePrincipal?.isSystemPrincipal!==false)return null;
++                const media=activeMedia(document,element=>!element.ended);if(!media||!Number.isFinite(media.currentTime))return null;
++                return {paused:!!media.paused,ended:!!media.ended,time:media.currentTime,duration:Number.isFinite(media.duration)?media.duration:null};
++              }catch(_){return null;}},
              closedTabs:()=>closedTabs.snapshot(),closedTabsRevision:()=>closedTabs.revision,
              reopenClosedTab:(index=0)=>tabAction(()=>{
                const item=closedTabs.peek(index);if(!item)throw Error("No recently closed tab");if(!gates().web)throw Error("Web navigation is not ready yet");
@@ -4086,7 +4159,35 @@ index 3b4d1d8..24acab4 100644
                if(tabs.length<OrbisFoxShellModel.MAX_TABS){const tab=newTab(item.url);if(tab.pending!==item.url&&tab.model.requested!==item.url)return false;}
                else if(!load(item.url))return false;
                closedTabs.remove(index);return true;}),
-@@ -615,7 +742,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -571,13 +755,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+             removeBookmark:url=>action(()=>{if(!bookmarks)throw Error("Bookmark storage unavailable");bookmarks.remove(url);return true;}),
+             clearHistory:()=>action(()=>{if(!history)throw Error("History storage unavailable");history.clear();
+               // Clearing history also forgets closed tabs and the saved session list.
+-              closedTabs.clear();lastSession=null;saveSession(true);return true;}),
++              closedTabs.clear();lastSession=lastSessionStructure=null;saveSession(true);return true;}),
+             toggleMedia:()=>action(()=>{
+               const document=active?.nav?.document;if(!gates().web||document?.nodePrincipal?.isSystemPrincipal!==false)throw Error('No active web media');
+-              const media=[...(document.querySelectorAll('video,audio')||[])].slice(0,8).find(element=>!element.ended)||document.querySelector('video,audio');
++              const media=activeMedia(document,element=>!element.ended);
+               if(!media)throw Error('No media element on this page');
+               // Explicit physical-controller command, not autoplay or a decoder bypass.
+-              const handling=document.defaultView.windowUtils.setHandlingUserInput(true);
++              // The user-input scope belongs to the media's own document (an
++              // embedded player's iframe may hold it).
++              const handling=(media.ownerDocument?.defaultView||document.defaultView).windowUtils.setHandlingUserInput(true);
+               try{if(media.paused){host.log('Browser media command: play requested; awaiting actual result');media.play().then(()=>host.log('Browser media command: play resolved paused='+media.paused+' time='+media.currentTime),error=>host.log('Browser media command: play rejected '+String(error).slice(0,180)));}
+                 else{media.pause();host.log('Browser media command: pause requested paused='+media.paused);}return true;
+               }finally{handling.destruct();}
+@@ -606,7 +792,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+             openURI:(uri,info,where,flags,principal,policy)=>popup(uri,info,where,flags,principal,policy,true).element.frameLoader.browsingContext,
+             openURIInFrame:(uri,params,where,flags,name)=>popup(uri,params.openWindowInfo,where,flags,params.triggeringPrincipal,params.policyContainer,true,params.referrerInfo).element,
+             canClose:()=>true,get tabCount(){return tabs.length;},QueryInterface:ChromeUtils.generateQI(["nsIBrowserDOMWindow"])};
+-          middleLink=createOrbisMiddleLinkHandler({sourceTab:document=>tabs.find(tab=>!tab.closed&&document.defaultView?.top===tab.element.contentWindow),
++          middleLink=createOrbisMiddleLinkHandler({sourceTab:document=>tabs.find(tab=>!tab.closed&&tab.element&&document.defaultView?.top===tab.element.contentWindow),
+             linkData:event=>ChromeUtils.importESModule('resource://gre/modules/BrowserUtils.sys.mjs').BrowserUtils.hrefAndLinkNodeForClickEvent(event),
+             checkedURI,ssm,Cc,Ci,popup,log:message=>host.log(message)});
+           win.addEventListener('chromelinkclick',middleLink,true);
+@@ -615,7 +801,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
            host.log("Browser UI: privileged shell / real bounded tabs / content separation verified");
          }
          tickPhase(timing,'input');
@@ -4097,7 +4198,7 @@ index 3b4d1d8..24acab4 100644
          if(!active.nav)return;
          if(host.cursorX!==lastX||host.cursorY!==lastY)ui.pointerMoved();lastX=host.cursorX;lastY=host.cursorY;
          const releasedCross=(lastButtons&1)&&!(host.buttons&1)&&!(lastButtons&8190);lastButtons=host.buttons;
-@@ -669,13 +798,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -669,13 +857,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
          const snapshot=network?.snapshot();if(!https&&snapshot?.storage.ok&&snapshot.dns.ok)https=startTrustedHTTPSProbes(Cc,Ci,io,ssm,host,snapshot);
          if(!webWasReady&&gates().web){webWasReady=true;webBecameReady();}
          if(webWasReady&&ticks%30===0)saveSession();
@@ -4115,7 +4216,7 @@ index 3b4d1d8..24acab4 100644
          if(active.model.security!==lastSecurity){lastSecurity=active.model.security;lastNativeScene="";}
          if(host.setNativeChromeState&&ui.nativeChromeScene&&(ticks%30===0||!lastNativeScene)){
            const scene=keyboardReleasePending?'':ui.nativeChromeScene();if(typeof scene==='string'&&scene!==lastNativeScene){host.setNativeChromeState(scene);lastNativeScene=scene;}}
-@@ -688,6 +819,8 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -688,6 +878,8 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      tm.spinEventLoopUntil("OrbisFox bounded real-tab shell",()=>!alive);
    }finally{
      try{removeFullscreen?.();}catch(_){}
@@ -4178,7 +4279,7 @@ index 6320f0c..5fc3431 100644
      resolveAddress, homeAddress, navigationText, sessionURLs, loadError});
  })();
 diff --git a/gecko/orbisfox/fixtures/browser-shell-ui.js b/gecko/orbisfox/fixtures/browser-shell-ui.js
-index 459869a..dfceff6 100644
+index 459869a..c4d0ace 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-ui.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-ui.js
 @@ -21,6 +21,7 @@ function initializeOrbisFoxShell() {
@@ -4189,14 +4290,34 @@ index 459869a..dfceff6 100644
    let bookmarkItems=[],historyItems=[],libraryMode="bookmarks",libraryLimit=64,librarySignature=null,webReady=false,fullscreenNoticeUntil=0,clearConfirmUntil=0,clearPendingSince=0;
    // Local date/time like Firefox's Library; ISO fallback if Intl is absent.
    // The console runtime may not know its time zone; label UTC explicitly then.
-@@ -63,6 +64,30 @@ function initializeOrbisFoxShell() {
+@@ -40,6 +41,17 @@ function initializeOrbisFoxShell() {
+     $("browser-header").hidden=enabled;$("browser-footer").hidden=enabled;
+     $("fullscreen-button").textContent=enabled?"Exit fullscreen":"Fullscreen · Options to exit";
+   };
++  // Fullscreen media on-screen display after Triangle / L1 / R1: play state and
++  // position for a couple of seconds, refreshed by update() (play() is async).
++  let mediaOsdUntil=0;
++  const clock=seconds=>{const s=Math.max(0,Math.floor(seconds||0)),h=Math.floor(s/3600),m=Math.floor(s/60)%60,r=String(s%60).padStart(2,"0");return h?h+":"+String(m).padStart(2,"0")+":"+r:m+":"+r;};
++  const renderMediaOsd=()=>{
++    const media=actions?.mediaState?.();if(!media||!fullscreen)return;
++    const where=clock(media.time)+(media.duration!==null?" / "+clock(media.duration):" · Live");
++    text($("fullscreen-notice"),(media.ended?"Ended":media.paused?"Paused":"Playing")+" · "+where);
++    fullscreenNoticeUntil=mediaOsdUntil;$("fullscreen-notice").hidden=false;$("fullscreen-notice").showPopover?.();
++  };
++  const showMediaOsd=()=>{mediaOsdUntil=Date.now()+2500;renderMediaOsd();};
+   const empty=list=>{while(list.children.length)list.children[0].remove();};
+   const siteButton=(item,id,activate=()=>{if(actions?.navigate(item.url))page();})=>{
+     const button=document.createElement("button");button.appendChild(icon(item.url));const title=document.createElement('span');title.textContent=item.title||item.url;button.appendChild(title);button.title=item.url;button.dataset.control=id;button.disabled=!webReady;
+@@ -63,6 +75,32 @@ function initializeOrbisFoxShell() {
        const row=document.createElement("div");row.className="bookmark-row";row.appendChild(siteButton(item,"recent-"+index));list.appendChild(row);
      }
    };
 +  // PS4Search tab overview: all open tabs (up to 20) in a 5-column grid.
 +  const renderTabGrid=()=>{
 +    const list=actions?.tabList?.()||[],live=actions?.liveTabs?.();
-+    const signature=JSON.stringify(list.map(t=>[t.id,t.title,t.location,t.live,t.active,t.playing,t.favicon]))+JSON.stringify(live);
++    // Favicons change the signature through their revision, not their (large)
++    // data URLs: this runs every tick while the grid is open.
++    const signature=JSON.stringify(list.map(t=>[t.id,t.title,t.location,t.live,t.active,t.playing]))+JSON.stringify(live)+"|"+(actions?.faviconRevision?.()??0);
 +    if(signature===tabGridSignature)return;tabGridSignature=signature;
 +    text($("tab-grid-status"),list.length+" of "+OrbisFoxShellModel.MAX_TABS+" tabs open · "+(live?live.live:0)+" loaded (limit "+(live?live.limit:3)+")"+(live?.pressured?" · low memory, extra tabs suspended":""));
 +    keepFocus("tab-grid-panel",()=>{const grid=$("tab-grid");empty(grid);
@@ -4220,7 +4341,7 @@ index 459869a..dfceff6 100644
    const rowButton=(label,control,handler,disabled=false)=>{const button=document.createElement("button");button.className="library-action";button.textContent=label;button.dataset.control=control;button.disabled=disabled;button.addEventListener("click",handler);return button;};
    const renderLibrary=()=>{
      if($("library-panel").hidden)return;
-@@ -107,15 +132,40 @@ function initializeOrbisFoxShell() {
+@@ -107,15 +145,40 @@ function initializeOrbisFoxShell() {
      const controls=kind==='controls';$('settings-general').hidden=controls;$('settings-controls').hidden=!controls;
      attribute($('settings-general-tab'),'aria-selected',String(!controls));attribute($('settings-controls-tab'),'aria-selected',String(controls));
    };
@@ -4262,7 +4383,7 @@ index 459869a..dfceff6 100644
      const confirming=Date.now()<clearConfirmUntil;attribute($("clear-site-data"),"data-confirm",String(confirming));
      text($("clear-site-data"),confirming?"Press again to clear all cookies and site data":"Clear cookies and site data…");
      for(const scheme of ['system','light','dark'])attribute($('color-'+scheme),'aria-pressed',String((settings.colorScheme||'system')===scheme));
-@@ -124,20 +174,21 @@ function initializeOrbisFoxShell() {
+@@ -124,20 +187,21 @@ function initializeOrbisFoxShell() {
      rangeVisual('cursor-speed',settings.cursorSpeed*100);rangeVisual('default-zoom',settings.defaultZoom||100);
      attribute($('diagnostics-toggle'),'aria-checked',String(settings.diagnostics===true));
      text($('diagnostics-toggle'),'Save diagnostic logs: '+(settings.diagnostics===true?'On':'Off'));
@@ -4287,7 +4408,7 @@ index 459869a..dfceff6 100644
      text($("site-issuer"),security==="secure"&&latest.issuer?"Verified by: "+latest.issuer:"");
    };
    const showSiteInfo=()=>{
-@@ -145,7 +196,7 @@ function initializeOrbisFoxShell() {
+@@ -145,7 +209,7 @@ function initializeOrbisFoxShell() {
      $("site-panel").hidden=false;attribute($("site-identity"),"aria-expanded","true");focus(visibleControls()[0]);
    };
    const setPointer=enabled=>{pointer=enabled;actions?.pointer(enabled);$("focus-hint").textContent=enabled?
@@ -4296,7 +4417,7 @@ index 459869a..dfceff6 100644
    const focus=e=>{focused?.removeAttribute("data-focused");focused=e;if(e){setPointer(false);e.setAttribute("data-focused","true");e.focus();}};
    const closePanels=()=>{for(const id of panels)$(id).hidden=true;attribute($("site-identity"),"aria-expanded","false");clearConfirmUntil=0;};
    const page=()=>{closePanels();if(latest)$("address").value=latest.location===OrbisFoxShellModel.HOME?"":latest.location;focused?.removeAttribute("data-focused");focused=null;setPointer(true);api.contentElement().focus();};
-@@ -289,6 +340,13 @@ function initializeOrbisFoxShell() {
+@@ -289,6 +353,13 @@ function initializeOrbisFoxShell() {
      else if(name==="diagnostics"){closePanels();$("diagnostic-panel").hidden=false;focus(visibleControls()[0]);}
      else if(name==="exit")actions.exit();
      else if(name==="new-tab"){if(actions.newTab())page();}
@@ -4310,7 +4431,14 @@ index 459869a..dfceff6 100644
      else if(name==="close-tab"){actions.closeTab();page();}
      else if(name==="home"&&actions.navigate("home"))page();
    };
-@@ -325,7 +383,7 @@ function initializeOrbisFoxShell() {
+@@ -319,13 +390,13 @@ function initializeOrbisFoxShell() {
+     bind(callbacks){if(actions)throw new Error("Shell already bound");actions=callbacks;},
+     setContentFullscreen(enabled,origin=''){
+       if(enabled){closePanels();setFullscreen(true);page();fullscreenNoticeUntil=Date.now()+5000;
+-        text($('fullscreen-notice'),String(origin).slice(0,240)+' — Fullscreen · Options or Circle to exit');$('fullscreen-notice').hidden=false;$('fullscreen-notice').showPopover?.();
++        text($('fullscreen-notice'),String(origin).slice(0,240)+' — Fullscreen · Triangle play/pause · L1/R1 seek 10 s · Options or Circle to exit');$('fullscreen-notice').hidden=false;$('fullscreen-notice').showPopover?.();
+       }else setFullscreen(false);
+     },
      contentElement(){return contents.get(selected);},
      createContent(id,openWindowInfo=null){
        if(contents.has(id))throw new Error("Duplicate content tab ID");
@@ -4319,7 +4447,7 @@ index 459869a..dfceff6 100644
        const e=document.createElementNS("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul","browser");
        e.id=id;e.hidden=true;e.setAttribute("type","content");e.setAttribute("flex","1");if(openWindowInfo)e.openWindowInfo=openWindowInfo;
        $("content-deck").appendChild(e);contents.set(id,e);return e;
-@@ -337,6 +395,9 @@ function initializeOrbisFoxShell() {
+@@ -337,6 +408,9 @@ function initializeOrbisFoxShell() {
      removeContent(id){if(!contents.has(id))return;const e=contents.get(id);e.remove();contents.delete(id);},
      renderTabs(tabs,active){
        selected=active;const alive=new Set(tabs.map(t=>t.id));
@@ -4329,7 +4457,7 @@ index 459869a..dfceff6 100644
        for(const [id,label] of labels)if(!alive.has(id)){label.container.remove();labels.delete(id);}
        for(const tab of tabs){
          let label=labels.get(tab.id);
-@@ -355,14 +416,16 @@ function initializeOrbisFoxShell() {
+@@ -355,14 +429,16 @@ function initializeOrbisFoxShell() {
              container.appendChild(button);container.appendChild(close);$("tab-buttons").appendChild(container);label={container,button,title,dot,close};
            }labels.set(tab.id,label);
          }
@@ -4347,7 +4475,7 @@ index 459869a..dfceff6 100644
        const add=(element,code)=>{if(!element?.getBoundingClientRect)return;const r=element.getBoundingClientRect();
          const x=Math.round(r.left),y=Math.round(r.top),w=Math.round(r.width),h=Math.round(r.height);
          if(!element.hidden&&element.getClientRects().length&&x>=0&&y>=0&&w>0&&h>0&&x+w<=1280&&(code>=43?y>=650&&y+h<=720:y+h<=104))controls.push([code,x,y,w,h,element.disabled?0:1].join(',')+';');};
-@@ -374,8 +437,8 @@ function initializeOrbisFoxShell() {
+@@ -374,8 +450,9 @@ function initializeOrbisFoxShell() {
      nativeCommand(wire){
        if(typeof wire!=='string'||nativeEditing)return false;const match=/^(\d{1,2}):([a-z0-9-]*)$/.exec(wire);if(!match)return false;
        const code=Number(match[1]),target=match[2];
@@ -4355,21 +4483,30 @@ index 459869a..dfceff6 100644
 -      else if(code>=20&&code<=22||code===35){if(!contents.has(target))return false;actions.closeTab(target);page();}
 +      if(code>=10&&code<=12){if(!labels.has(target))return false;actions.selectTab(target);page();}
 +      else if(code>=20&&code<=22||code===35){if(!labels.has(target))return false;actions.closeTab(target);page();}
++      else if(code===13||code===14){if(!fullscreen)return false;actions.seekMedia?.(code===13?-10:10);showMediaOsd();}
        else if(code===1)actions.back();else if(code===2)actions.forward();else if(code===3)actions.reload();
        else if(code===4){actions.navigate('home');page();}else if(code===5)edit();else if(code===7)command('bookmark');else if(code===8){if(!actions.newTab())return false;page();}
        else if(code>=30&&code<=34)command(['fullscreen','bookmark','bookmarks','history','settings'][code-30]);else if(code===36)command('exit');else if(code===37)command('closed-tabs');else if(code===9)command('site-info');else if(code===38)command('find');else if(code===39)command('zoom-out');else if(code===40)command('zoom-in');else if(code===41)command('zoom-reset');else if(code===42)escape();else if(code>=43&&code<=46)command(['find-edit','find-previous','find-next','find-close'][code-43]);else return false;
-@@ -411,6 +474,10 @@ function initializeOrbisFoxShell() {
+@@ -411,6 +488,10 @@ function initializeOrbisFoxShell() {
          return;
        }
        if(nativeEditing)return;
 +      if(fullscreen&&panels.every(id=>$(id).hidden)){
-+        if(name==="reload"){actions?.toggleMedia?.();return;}
-+        if(name==="previousTab"||name==="nextTab"){actions?.seekMedia?.(name==="previousTab"?-10:10);return;}
++        if(name==="reload"){actions?.toggleMedia?.();showMediaOsd();return;}
++        if(name==="previousTab"||name==="nextTab"){actions?.seekMedia?.(name==="previousTab"?-10:10);showMediaOsd();return;}
 +      }
        if(["left","right","up","down"].includes(name)){
          if(focused===$("default-zoom")&&(name==="left"||name==="right")){saveSettings({defaultZoom:Math.max(50,Math.min(200,Number(focused.value)+(name==='left'?-10:10)))});return;}
          if(focused===$("cursor-speed")&&(name==="left"||name==="right")){
-@@ -448,6 +515,14 @@ function initializeOrbisFoxShell() {
+@@ -440,6 +521,7 @@ function initializeOrbisFoxShell() {
+       attribute($("site-identity"),"data-security",security);text($("security"),SECURITY_LABELS[security]??"");
+       attribute($("site-identity"),"aria-label",security==="secure"?"Secure connection — site information":security==="insecure"||security==="broken"?"Connection not secure — site information":"Site information");
+       if(lastStatusMessage!==state.message){lastStatusMessage=state.message;if(/^(Found:|Not found:)/.test(state.message))statusUntil=Date.now()+3000;}
++      if(fullscreen&&Date.now()<mediaOsdUntil)renderMediaOsd();
+       if(!$("fullscreen-notice").hidden&&Date.now()>=fullscreenNoticeUntil){$("fullscreen-notice").hidePopover?.();$("fullscreen-notice").hidden=true;}
+       property($("browser-footer"),'hidden',fullscreen||!(state.busy||state.error||Date.now()<statusUntil));text($("status"),state.message);if($("status").dataset.error!==String(!!state.error))$("status").dataset.error=String(!!state.error);
+       text($("diagnostic-text"),diagnostics);
+@@ -448,6 +530,14 @@ function initializeOrbisFoxShell() {
        // Gecko reports only after every cleaner settles; never leave the user guessing.
        if(clearPendingSince&&Date.now()-clearPendingSince>60000){clearPendingSince=0;text($("settings-status"),"Clearing is taking longer than expected. You can keep browsing.");}
      },
@@ -4412,7 +4549,7 @@ index 7289a4d..62ecb40 100644
 +#update-status{margin:6px 0;line-height:1.4}
 +#update-notes:empty{display:none}
 diff --git a/gecko/orbisfox/fixtures/browser.xhtml b/gecko/orbisfox/fixtures/browser.xhtml
-index bea3dce..2d5d70a 100644
+index bea3dce..8550c81 100644
 --- a/gecko/orbisfox/fixtures/browser.xhtml
 +++ b/gecko/orbisfox/fixtures/browser.xhtml
 @@ -1,17 +1,19 @@
@@ -4449,7 +4586,20 @@ index bea3dce..2d5d70a 100644
        <div class="home-search-row"><input id="home-search" data-control="home-search" maxlength="512" placeholder="Search the web or enter a website" aria-label="Search or website"/><button id="home-go" data-control="home-go" data-command="home-go">Go</button></div>
        <h2 class="home-heading">Recently visited</h2><div id="recent-list" aria-label="Recently visited websites"></div><p id="recent-empty">Your recent websites will appear here.</p>
        <h2 class="home-heading">Bookmarks</h2><div id="bookmark-list" aria-label="Bookmarked websites"></div>
-@@ -47,7 +49,8 @@
+@@ -36,6 +38,12 @@
+       <div class="library-tabs"><button id="library-bookmarks" data-control="library-bookmarks" data-command="bookmarks">Bookmarks</button><button id="library-history" data-control="library-history" data-command="history">History</button><button id="library-closed" data-control="library-closed" data-command="closed-tabs">Recently closed tabs</button><button id="clear-history" data-control="clear-history" data-command="clear-history" hidden="hidden">Clear this history list</button></div>
+       <p id="library-status" role="status"></p><div id="library-list"></div><button id="library-more" data-control="library-more" data-command="library-more" hidden="hidden">Show more</button>
+     </section>
++    <section id="tab-grid-panel" hidden="hidden" aria-labelledby="tab-grid-title">
++      <div class="library-heading"><h1 id="tab-grid-title">All tabs</h1><button id="tab-grid-new" data-control="tab-grid-new" data-command="new-tab">New tab</button><button data-control="tab-grid-close" data-command="page">Back to browser</button></div>
++      <p id="tab-grid-status" role="status"></p>
++      <div id="tab-grid" role="list" aria-label="Open tabs"></div>
++      <p class="settings-note">To keep memory low, PS4Search keeps only a few tabs loaded. Other tabs are suspended and reload when you open them; their scroll position is restored, but back/forward history is not.</p>
++    </section>
+   </main>
+   <div id="find-bar" hidden="hidden" role="search" aria-label="Find in page">
+     <button id="find-close" data-control="find-close" data-command="find-close" aria-label="Close find bar" title="Close · Circle / Escape"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+@@ -47,7 +55,8 @@
    <div id="fullscreen-notice" popover="manual" role="status" hidden="hidden"></div>
    <div id="browser-footer" class="status-popup" hidden="hidden"><span id="status" role="status"></span></div><span id="focus-hint" hidden="hidden"></span>
    <section id="menu-panel" hidden="hidden" aria-label="Browser menu">
@@ -4459,7 +4609,7 @@ index bea3dce..2d5d70a 100644
      <button data-control="menu-home" data-command="home">Home</button>
      <button id="fullscreen-button" data-control="fullscreen" data-command="fullscreen">Fullscreen · Options to exit</button>
      <button data-control="bookmarks" data-command="bookmarks">Bookmarks</button>
-@@ -57,27 +60,38 @@
+@@ -57,27 +66,33 @@
      <div class="zoom-row"><button data-control="zoom-out" data-command="zoom-out" aria-label="Zoom out">−</button><button id="zoom-value" data-control="zoom-reset" data-command="zoom-reset" aria-label="Reset zoom to saved default" title="Reset zoom">100%</button><button data-control="zoom-in" data-command="zoom-in" aria-label="Zoom in">+</button></div>
      <button id="close-tab" data-control="close-tab" data-command="close-tab">Close current tab</button><hr/>
      <button data-control="settings" data-command="settings">Settings</button>
@@ -4467,12 +4617,7 @@ index bea3dce..2d5d70a 100644
      <button data-control="exit" data-command="exit">Quit</button>
  
    </section>
-+  <section id="tab-grid-panel" hidden="hidden" aria-labelledby="tab-grid-title">
-+    <div class="library-heading"><h1 id="tab-grid-title">All tabs</h1><button id="tab-grid-new" data-control="tab-grid-new" data-command="new-tab">New tab</button><button data-control="tab-grid-close" data-command="page">Back to browser</button></div>
-+    <p id="tab-grid-status" role="status"></p>
-+    <div id="tab-grid" role="list" aria-label="Open tabs"></div>
-+    <p class="settings-note">To keep memory low, PS4Search keeps only a few tabs loaded. Other tabs are suspended and reload when you open them; their scroll position is restored, but back/forward history is not.</p>
-+  </section>
++
    <section id="settings-panel" hidden="hidden" aria-label="Browser settings">
      <h1>Settings</h1>
      <div class="settings-tabs" role="tablist" aria-label="Settings pages"><button id="settings-general-tab" role="tab" aria-selected="true" aria-controls="settings-general" data-control="settings-general" data-command="settings-general">General</button><button id="settings-controls-tab" role="tab" aria-selected="false" aria-controls="settings-controls" data-control="settings-controls" data-command="settings-controls">Controls</button></div>
@@ -4503,24 +4648,27 @@ index bea3dce..2d5d70a 100644
      <p id="settings-status" role="status">Changes are saved automatically.</p><button data-control="settings-close" data-command="page">Back to browser</button>
    </section>
 diff --git a/gecko/orbisfox/fixtures/default-prefs.js b/gecko/orbisfox/fixtures/default-prefs.js
-index 0928f11..89ccd8f 100644
+index 0928f11..32b383f 100644
 --- a/gecko/orbisfox/fixtures/default-prefs.js
 +++ b/gecko/orbisfox/fixtures/default-prefs.js
-@@ -25,3 +25,33 @@ pref("gfx.webrender.all", true);
+@@ -25,3 +25,42 @@ pref("gfx.webrender.all", true);
  pref("gfx.webrender.software", true);
  pref("gfx.webrender.compositor", false);
  pref("layers.acceleration.disabled", true);
 +
 +// ---- PS4Search memory profile ----------------------------------------------
 +// Small in-memory caches; Gecko also purges them on native memory-pressure.
++// gecko-startup.js sets the decoded-image cache (48 MB, 5 s expiry), the
++// media cache total (32 MB) and a one-page back/forward cache at startup;
++// the same values are repeated here so the defaults do not disagree.
 +pref("browser.cache.memory.capacity", 16384);
 +pref("browser.cache.memory.max_entry_size", 2048);
-+pref("image.mem.surfacecache.max_size_kb", 65536);
-+pref("image.mem.surfacecache.min_expiration_ms", 30000);
++pref("image.mem.surfacecache.max_size_kb", 49152);
++pref("image.mem.surfacecache.min_expiration_ms", 5000);
 +pref("media.memory_cache_max_size", 16384);
-+pref("media.memory_caches_combined_limit_kb", 65536);
-+// No back/forward document cache and short session history per tab.
-+pref("browser.sessionhistory.max_total_viewers", 0);
++pref("media.memory_caches_combined_limit_kb", 32768);
++// One cached page in total makes Back instant once; short history per tab.
++pref("browser.sessionhistory.max_total_viewers", 1);
 +pref("browser.sessionhistory.max_entries", 15);
 +// No speculative work that costs memory/CPU for pages the user may not open.
 +pref("network.prefetch-next", false);
@@ -4532,6 +4680,12 @@ index 0928f11..89ccd8f 100644
 +pref("media.mediasource.enabled", true);
 +pref("media.mediasource.mp4.enabled", true);
 +pref("media.mediasource.webm.enabled", true);
++// Video in hidden tabs stops decoding (resumes when shown): CPU is scarce.
++pref("media.suspend-background-video.enabled", true);
++// Picture-in-picture needs a second window this single-window shell cannot
++// show; hide its toggle instead of offering a control that does nothing.
++pref("media.videocontrols.picture-in-picture.enabled", false);
++pref("media.videocontrols.picture-in-picture.video-toggle.enabled", false);
 +// EME: no CDM can run in this single-process build (GMP needs a plugin process;
 +// Widevine/PlayReady are not licensed for PS4 homebrew). Native EME stays off;
 +// PS4Search's ps4search-eme.js provides org.w3.clearkey in page script and
@@ -4540,6 +4694,19 @@ index 0928f11..89ccd8f 100644
 +pref("media.gmp-widevinecdm.visible", false);
 +pref("media.gmp-widevinecdm.enabled", false);
 +pref("media.clearkey.persistent-license.enabled", false);
+diff --git a/gecko/orbisfox/fixtures/gecko-startup.js b/gecko/orbisfox/fixtures/gecko-startup.js
+index b141e0c..a8cfaca 100644
+--- a/gecko/orbisfox/fixtures/gecko-startup.js
++++ b/gecko/orbisfox/fixtures/gecko-startup.js
+@@ -6,7 +6,7 @@ function getTrustedProfilePath(Cc, Ci) {
+   // or fall back to the working profile if experimental setup is broken.
+   const path = Cc["@mozilla.org/process/environment;1"].getService(Ci.nsIEnvironment).get("HOME");
+   if (path !== "/data/orbisfox/gecko-profile" && path !== "/data/orbisfox/mesa-profile" &&
+-      path !== "/data/orbisfox/homebrew-profile")
++      path !== "/data/orbisfox/ps4search-profile")
+     throw new Error("Invalid native OrbisFox profile path");
+   return path;
+ }
 diff --git a/gecko/orbisfox/fixtures/ps4search-eme.js b/gecko/orbisfox/fixtures/ps4search-eme.js
 new file mode 100644
 index 0000000..ecfe9de
@@ -5129,10 +5296,10 @@ index 0000000..ecfe9de
 +if (typeof module !== "undefined" && typeof window === "undefined") module.exports = PS4SearchEME;
 diff --git a/gecko/orbisfox/fixtures/ps4search-media.js b/gecko/orbisfox/fixtures/ps4search-media.js
 new file mode 100644
-index 0000000..3b9b7a9
+index 0000000..6279d3e
 --- /dev/null
 +++ b/gecko/orbisfox/fixtures/ps4search-media.js
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,153 @@
 +/* SPDX-License-Identifier: MIT
 + * PS4Search streaming support for privileged browser-shell code.
 + *
@@ -5164,26 +5331,47 @@ index 0000000..3b9b7a9
 +    return null;
 +  }
 +  // Conservative buffers: about 20-30 s ahead, 10 s behind, keeps decoded and
-+  // compressed media small on a memory-limited console.
++  // compressed media small on a memory-limited console. Quality is capped to
++  // the player's size and stepped down when the software decoder drops frames.
 +  const HLS_CONFIG = {enableWorker: false, maxBufferLength: 20, maxMaxBufferLength: 30, backBufferLength: 10,
-+    maxBufferSize: 30 * 1000 * 1000, capLevelToPlayerSize: true, startLevel: -1};
++    maxBufferSize: 30 * 1000 * 1000, capLevelToPlayerSize: true, capLevelOnFPSDrop: true, startLevel: -1};
 +  const DASH_SETTINGS = {streaming: {buffer: {bufferTimeAtTopQuality: 20, bufferTimeAtTopQualityLongForm: 20,
 +    bufferToKeep: 10, stableBufferTime: 12}, abr: {limitBitrateByPortal: true}}};
++  // Fatal-error recovery is bounded: network errors retry with backoff (reset
++  // once fragments load again; a manifest that never loaded is requested
++  // again, since startLoad() alone does not refetch it); media errors try hls.js's two documented
++  // recoveries before giving up, so a broken stream cannot spin the CPU.
 +  function attachScript(kind, marker, url) {
 +    // Only JSON literals cross into the page sandbox: no objects are shared.
 +    const target = JSON.stringify("[data-ps4search-stream=" + JSON.stringify(marker) + "]");
 +    const source = JSON.stringify(url);
-+    if (kind === "hls") return `(function(){var v=document.querySelector(${target});if(!v||typeof Hls==="undefined"||!Hls.isSupported())return "unsupported";
-+      var h=new Hls(${JSON.stringify(HLS_CONFIG)});v.__ps4searchPlayer=h;h.on(Hls.Events.ERROR,function(e,d){if(d&&d.fatal){if(d.type===Hls.ErrorTypes.NETWORK_ERROR)h.startLoad();else if(d.type===Hls.ErrorTypes.MEDIA_ERROR)h.recoverMediaError();else h.destroy();}});
++    const release = `var old=v.__ps4searchPlayer;if(old){try{if(old.destroy)old.destroy();else if(old.reset)old.reset();}catch(e){}v.__ps4searchPlayer=null;}`;
++    if (kind === "hls") return `(function(){var v=document.querySelector(${target});if(!v||typeof Hls==="undefined"||!Hls.isSupported())return "unsupported";${release}
++      var h=new Hls(${JSON.stringify(HLS_CONFIG)}),net=0,med=0,medAt=0,timer=0;v.__ps4searchPlayer=h;
++      h.on(Hls.Events.FRAG_LOADED,function(){net=0;});
++      h.on(Hls.Events.DESTROYING,function(){if(timer)clearTimeout(timer);timer=0;});
++      h.on(Hls.Events.ERROR,function(e,d){if(!d||!d.fatal)return;
++        if(d.type===Hls.ErrorTypes.NETWORK_ERROR&&net<6){var wait=Math.min(8000,1000<<net++),manifest=!h.levels||!h.levels.length;if(timer)clearTimeout(timer);
++          timer=setTimeout(function(){timer=0;if(manifest)h.loadSource(${source});else h.startLoad();},wait);return;}
++        if(d.type===Hls.ErrorTypes.MEDIA_ERROR){var now=Date.now();if(now-medAt>10000)med=0;medAt=now;
++          if(med===0){med=1;h.recoverMediaError();return;}if(med===1){med=2;h.swapAudioCodec();h.recoverMediaError();return;}}
++        h.destroy();if(v.__ps4searchPlayer===h)v.__ps4searchPlayer=null;});
 +      v.removeAttribute("src");h.loadSource(${source});h.attachMedia(v);return "attached";})()`;
-+    return `(function(){var v=document.querySelector(${target});if(!v||typeof dashjs==="undefined"||typeof MediaSource==="undefined")return "unsupported";
++    return `(function(){var v=document.querySelector(${target});if(!v||typeof dashjs==="undefined"||typeof MediaSource==="undefined")return "unsupported";${release}
 +      var p=dashjs.MediaPlayer().create();p.updateSettings(${JSON.stringify(DASH_SETTINGS)});v.__ps4searchPlayer=p;
 +      v.removeAttribute("src");p.initialize(v,${source},v.autoplay);return "attached";})()`;
 +  }
 +  // Privileged side. Cc/Ci/Cu are the shell's own component handles.
 +  function create({Cc, Ci, Cu, log, libraryPath = kind => kind === "hls" ? "/app0/assets/media/hls.light.min.js" : "/app0/assets/media/dash.mediaplayer.min.js"}) {
 +    let serial = 0, failures = 0;
-+    const attached = new WeakSet();
++    // media element -> manifest URL it is playing through PS4Search. A page
++    // that later points the same element at another manifest gets a fresh
++    // player (the old one is destroyed first).
++    const attached = new WeakMap();
++    // One player sandbox per page document: the ~0.3-1 MB library is parsed once
++    // per page instead of once per video (slow on the interpreter-only console).
++    const sandboxes = new WeakMap();
++    const libraries = new Map();
 +    const readText = path => {
 +      const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile); file.initWithPath(path);
 +      if (!file.exists() || !file.isFile() || file.fileSize > 4 * 1024 * 1024) throw Error("Media library missing: " + path);
@@ -5198,13 +5386,16 @@ index 0000000..3b9b7a9
 +    const candidate = element => {
 +      if (!element || !["video", "audio", "source"].includes(element.localName)) return null;
 +      const media = element.localName === "source" ? element.parentElement : element;
-+      if (!media || !["video", "audio"].includes(media.localName) || attached.has(media)) return null;
++      if (!media || !["video", "audio"].includes(media.localName)) return null;
 +      const document = media.ownerDocument;
 +      if (document?.nodePrincipal?.isSystemPrincipal !== false || !/^https?:/.test(document.documentURI || "")) return null;
 +      const sources = [[media.currentSrc || media.src, media.getAttribute("type")],
 +        ...[...media.querySelectorAll("source")].slice(0, 8).map(source => [source.src, source.type])];
 +      for (const [url, type] of sources) {
 +        const kind = streamKind(url, type);
++        // Our own player's blob: source never classifies; a manifest this
++        // element already plays through PS4Search is left alone.
++        if (kind && attached.get(media) === url) return null;
 +        // Only take over when Gecko itself reports it cannot play the source.
 +        if (kind && media.canPlayType(kind === "hls" ? "application/vnd.apple.mpegurl" : "application/dash+xml") === "")
 +          return {media, kind, url};
@@ -5213,15 +5404,25 @@ index 0000000..3b9b7a9
 +    };
 +    const attach = found => {
 +      const {media, kind, url} = found, window = media.ownerDocument.defaultView;
-+      if (!window || attached.has(media)) return false;
-+      attached.add(media);
++      if (!window || attached.get(media) === url) return false;
++      attached.set(media, url);
 +      const marker = "s" + (++serial);
 +      media.setAttribute("data-ps4search-stream", marker);
-+      const sandbox = Cu.Sandbox(window, {sandboxPrototype: window, wantXrays: false, sandboxName: "PS4Search " + kind + " player"});
 +      try {
++        // Keyed by document, not window: the WindowProxy survives navigation,
++        // and a new page must not inherit a library bound to the old one.
++        const document = media.ownerDocument;
++        let sandbox = sandboxes.get(document);
++        if (!sandbox) {
++          sandbox = Cu.Sandbox(window, {sandboxPrototype: window, wantXrays: false, sandboxName: "PS4Search media player"});
++          sandboxes.set(document, sandbox);
++        }
 +        const library = kind === "hls" ? "Hls" : "dashjs";
 +        // UMD builds bind Hls to the sandbox global and dashjs to self; look both up unqualified.
-+        if (Cu.evalInSandbox("typeof " + library, sandbox) === "undefined") Cu.evalInSandbox(readText(libraryPath(kind)), sandbox, "latest", "ps4search-" + kind + ".js", 1);
++        if (Cu.evalInSandbox("typeof " + library, sandbox) === "undefined") {
++          if (!libraries.has(kind)) libraries.set(kind, readText(libraryPath(kind)));
++          Cu.evalInSandbox(libraries.get(kind), sandbox, "latest", "ps4search-" + kind + ".js", 1);
++        }
 +        const result = Cu.evalInSandbox(attachScript(kind, marker, url), sandbox);
 +        log("PS4Search media: " + kind + " player " + result + " for " + url.replace(/[?#].*$/, "").slice(0, 200));
 +        return result === "attached";
@@ -5254,10 +5455,10 @@ index 0000000..3b9b7a9
 +if (typeof module !== "undefined") module.exports = PS4SearchMedia;
 diff --git a/gecko/orbisfox/fixtures/ps4search-memory.js b/gecko/orbisfox/fixtures/ps4search-memory.js
 new file mode 100644
-index 0000000..8162a84
+index 0000000..dd174a5
 --- /dev/null
 +++ b/gecko/orbisfox/fixtures/ps4search-memory.js
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,60 @@
 +/* SPDX-License-Identifier: MIT
 + * PS4Search memory governor for privileged browser-shell code.
 + *
@@ -5291,9 +5492,16 @@ index 0000000..8162a84
 +    const observer = {
 +      observe(_subject, topic, data) {
 +        try {
-+          if (topic === "memory-pressure") {
++          // Only real low-memory notifications count. "heap-minimize" (an
++          // explicit minimize request) is never followed by memory-pressure-stop,
++          // so it would pin the limit at one tab forever.
++          const kind = String(data);
++          if (topic === "memory-pressure" && kind.startsWith("low-memory")) {
 +            const limit = governor.pressure();
-+            log("PS4Search memory: pressure (" + String(data).slice(0, 32) + "); live-tab limit " + limit);
++            // "low-memory-ongoing" repeats while memory stays low; Gecko itself
++            // skips GC then, so only the first notice runs a shrinking GC.
++            if (kind.startsWith("low-memory-ongoing")) { onLimit(limit, "memory-pressure"); return; }
++            log("PS4Search memory: pressure (" + kind.slice(0, 32) + "); live-tab limit " + limit);
 +            onLimit(limit, "memory-pressure");
 +            try { Cu?.forceShrinkingGC?.(); } catch (_) {}
 +          } else if (topic === "memory-pressure-stop") {
@@ -5313,10 +5521,10 @@ index 0000000..8162a84
 +if (typeof module !== "undefined") module.exports = PS4SearchMemory;
 diff --git a/gecko/orbisfox/fixtures/ps4search-tabs.js b/gecko/orbisfox/fixtures/ps4search-tabs.js
 new file mode 100644
-index 0000000..8fd3ce8
+index 0000000..592284e
 --- /dev/null
 +++ b/gecko/orbisfox/fixtures/ps4search-tabs.js
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,100 @@
 +/* SPDX-License-Identifier: MIT
 + * PS4Search tab policy. Pure state/policy only: no DOM, no Gecko objects.
 + *
@@ -5369,11 +5577,13 @@ index 0000000..8fd3ce8
 +
 +  // The native toolbar has three tab slots. Show a window of consecutive tabs
 +  // that contains the active tab, keeping it centred where possible.
++  // The toolbar strip is a carousel: previous, active, next, wrapping around
++  // all tabs. The native layer cycles L1/R1 through these slots, so this makes
++  // L1/R1 step through every tab (and wrap from the first to the last).
 +  function stripWindow(ids, activeId, slots = STRIP_SLOTS) {
 +    if (ids.length <= slots) return ids.slice();
-+    const index = Math.max(0, ids.indexOf(activeId));
-+    const start = Math.max(0, Math.min(ids.length - slots, index - Math.floor(slots / 2)));
-+    return ids.slice(start, start + slots);
++    const index = Math.max(0, ids.indexOf(activeId)), half = Math.floor(slots / 2);
++    return Array.from({length: slots}, (_, i) => ids[(index - half + i + ids.length) % ids.length]);
 +  }
 +
 +  function validURL(url) {
@@ -5382,15 +5592,17 @@ index 0000000..8fd3ce8
 +
 +  // Session records: [{url, title, scrollX, scrollY, zoom}] (legacy: [url]).
 +  function serializeSession(entries) {
-+    const out = [];
++    // Duplicate addresses are stored once (OrbisFox's session semantics).
++    const out = [], seen = new Set(); let bytes = 2;
 +    for (const entry of entries) {
-+      if (out.length >= MAX_TABS || !validURL(entry?.url) || out.some(item => item.url === entry.url)) continue;
++      if (out.length >= MAX_TABS || !validURL(entry?.url) || seen.has(entry.url)) continue;
 +      const item = {url: entry.url, title: typeof entry.title === "string" ? entry.title.slice(0, 160) : "",
 +        scrollX: Number.isInteger(entry.scrollX) ? Math.max(0, entry.scrollX) : 0,
 +        scrollY: Number.isInteger(entry.scrollY) ? Math.max(0, entry.scrollY) : 0,
 +        zoom: Number.isInteger(entry.zoom) && entry.zoom >= 50 && entry.zoom <= 200 ? entry.zoom : 100};
-+      if (JSON.stringify([...out, item]).length > MAX_SESSION_BYTES) break;
-+      out.push(item);
++      const size = JSON.stringify(item).length + (out.length ? 1 : 0);
++      if (bytes + size > MAX_SESSION_BYTES) break;
++      bytes += size; out.push(item); seen.add(item.url);
 +    }
 +    return JSON.stringify(out);
 +  }
@@ -5415,10 +5627,10 @@ index 0000000..8fd3ce8
 +if (typeof module !== "undefined") module.exports = PS4SearchTabs;
 diff --git a/gecko/orbisfox/fixtures/ps4search-update.js b/gecko/orbisfox/fixtures/ps4search-update.js
 new file mode 100644
-index 0000000..94d3d29
+index 0000000..6722fb8
 --- /dev/null
 +++ b/gecko/orbisfox/fixtures/ps4search-update.js
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,262 @@
 +/* SPDX-License-Identifier: MIT
 + * PS4Search auto-update.
 + *
@@ -5505,6 +5717,7 @@ index 0000000..94d3d29
 +  //   download(url, name, expectedSize, onProgress(received,total)) -> {path}
 +  //   sha256File(path) -> hex; fileSize(path) -> number
 +  //   finalize(path, name) -> finalPath; remove(path); freeBytes() -> number
++  //   existing(name) -> path of an earlier finished download, or null (optional)
 +  //   now() -> ms; log(text)
 +  class Updater {
 +    constructor({config, web, io, mode = "download"}) {
@@ -5547,6 +5760,18 @@ index 0000000..94d3d29
 +    async download(manifest) {
 +      const name = fileName(manifest.version), free = await this.io.freeBytes();
 +      if (Number.isFinite(free) && free < manifest.size + 64 * 1024 * 1024) throw Error("Not enough free space in /data for the update");
++      // A package already downloaded and verified before a restart is reused
++      // (checked again) instead of being downloaded a second time.
++      const existing = this.io.existing ? await this.io.existing(name) : null;
++      if (existing) {
++        this.set("verifying", "Verifying downloaded update");
++        if (await this.io.fileSize(existing) === manifest.size && await this.io.sha256File(existing) === manifest.sha256) {
++          this.readyPath = existing; this.progress = null;
++          this.set("ready", "PS4Search " + manifest.version + " is downloaded and verified");
++          return;
++        }
++        await this.io.remove(existing);
++      }
 +      this.progress = {received: 0, total: manifest.size}; this.set("downloading", "Downloading PS4Search " + manifest.version);
 +      const {path} = await this.io.download(manifest.pkgURL, name, manifest.size, (received, total) => {
 +        if (received > manifest.size) throw Error("Download larger than the signed size");
@@ -5616,15 +5841,28 @@ index 0000000..94d3d29
 +          QueryInterface: ChromeUtils.generateQI(["nsIRequestObserver", "nsIProgressEventSink"])}, null);
 +      }),
 +      fileSize: path => nsFile(path).fileSize,
-+      sha256File: path => {
++      // Hashes 4 MB per main-thread turn, so verifying a few-hundred-MB package
++      // never freezes input or video playback.
++      sha256File: path => new Promise((resolve, reject) => {
++        const file = nsFile(path), total = file.fileSize;
 +        const stream = Cc["@mozilla.org/network/file-input-stream;1"].createInstance(Ci.nsIFileInputStream);
-+        stream.init(nsFile(path), 0x01, 0, 0);
-+        try {
-+          const hash = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
-+          hash.init(Ci.nsICryptoHash.SHA256); hash.updateFromStream(stream, 0xffffffff);
-+          return [...hash.finish(false)].map(c => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
-+        } finally { stream.close(); }
-+      },
++        stream.init(file, 0x01, 0, 0);
++        const hash = Cc["@mozilla.org/security/hash;1"].createInstance(Ci.nsICryptoHash);
++        hash.init(Ci.nsICryptoHash.SHA256);
++        const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
++        let done = 0;
++        const step = () => {
++          try {
++            const count = Math.min(4 * 1024 * 1024, total - done);
++            if (count > 0) { hash.updateFromStream(stream, count); done += count; }
++            if (done < total) { timer.initWithCallback(step, 0, Ci.nsITimer.TYPE_ONE_SHOT); return; }
++            stream.close();
++            resolve([...hash.finish(false)].map(c => c.charCodeAt(0).toString(16).padStart(2, "0")).join(""));
++          } catch (error) { try { stream.close(); } catch (_) {} reject(error); }
++        };
++        step();
++      }),
++      existing: name => { const target = folder(); target.append(name); return target.exists() && target.isFile() && !target.isSymlink() ? target.path : null; },
 +      finalize: (path, name) => {
 +        const part = nsFile(path), target = folder(); target.append(name);
 +        if (target.exists()) { if (target.isSymlink() || !target.isFile()) throw Error("Unsafe update target"); target.remove(false); }
@@ -5655,26 +5893,69 @@ index 0000000..94d3d29
 +    parseVersion, compareVersions, fileName, validateManifest, verifyEnvelope, validConfig, Updater, geckoIO});
 +})();
 +if (typeof module !== "undefined") module.exports = PS4SearchUpdate;
+diff --git a/gecko/orbisfox/fixtures/storage-probe.js b/gecko/orbisfox/fixtures/storage-probe.js
+index 5348c46..8f82e83 100644
+--- a/gecko/orbisfox/fixtures/storage-probe.js
++++ b/gecko/orbisfox/fixtures/storage-probe.js
+@@ -7,7 +7,7 @@ function verifyTrustedPersistentStorage(Cc, Ci, host) {
+   const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
+   const profile = globalThis.ORBISFOX_PROFILE_PATH || "/data/orbisfox/gecko-profile";
+   if (profile !== "/data/orbisfox/gecko-profile" && profile !== "/data/orbisfox/mesa-profile" &&
+-      profile !== "/data/orbisfox/homebrew-profile")
++      profile !== "/data/orbisfox/ps4search-profile")
+     throw new Error("Invalid trusted storage probe profile");
+   file.initWithPath(profile + "/mozstorage-bringup.sqlite");
+   let connection = null;
+diff --git a/gecko/orbisfox/native/main.cpp b/gecko/orbisfox/native/main.cpp
+index b1a8bc5..38db09a 100644
+--- a/gecko/orbisfox/native/main.cpp
++++ b/gecko/orbisfox/native/main.cpp
+@@ -437,11 +437,11 @@ int main() {
+   if (access("/data/orbisfox/skip-controller", F_OK) != 0) state.controller.init();
+   state.touch.set_resolution(state.controller.touch_resolution_x(), state.controller.touch_resolution_y());
+   // Retain branded splash while real startup gates run. No development overlay.
+-  text(state.surface, 40, 660, "Starting OrbisFox...", 2, {235,242,255,255});
++  text(state.surface, 40, 660, "Starting PS4Search...", 2, {235,242,255,255});
+   state.presenter->present(state.surface);
+ #ifdef ORBISFOX_HOMEBREW_SDK
+-  constexpr const char* profilePath = "/data/orbisfox/homebrew-profile";
+-  constexpr const char* cachePath = "/data/orbisfox/homebrew-cache";
++  constexpr const char* profilePath = "/data/orbisfox/ps4search-profile";
++  constexpr const char* cachePath = "/data/orbisfox/ps4search-cache";
+ #elif defined(MOZ_ORBIS_MESA)
+   constexpr const char* profilePath = "/data/orbisfox/mesa-profile";
+   constexpr const char* cachePath = "/data/orbisfox/mesa-cache";
+@@ -659,7 +659,7 @@ int main() {
+   state.shellControls = false; // Native ended/error screen always keeps Options exit.
+   for (;;) {
+     fill_rect(state.surface, 0, 0, width, height, {16,24,40,255});
+-    text(state.surface, 40, 40, "OrbisFox stopped", 3, {255,140,36,255});
++    text(state.surface, 40, 40, "PS4Search stopped", 3, {255,140,36,255});
+     char message[120];
+     snprintf(message, sizeof(message), "Unable to continue (code %d). Please restart OrbisFox.", result);
+     text(state.surface, 40, 120, message, 2, {235,242,255,255});
 diff --git a/scripts/gecko-package-identity.py b/scripts/gecko-package-identity.py
-index b591b9b..19e1d42 100644
+index b591b9b..789adcc 100644
 --- a/scripts/gecko-package-identity.py
 +++ b/scripts/gecko-package-identity.py
-@@ -11,9 +11,10 @@ def package_identity(mesa=False, sdk='openorbis'):
+@@ -11,10 +11,11 @@ def package_identity(mesa=False, sdk='openorbis'):
      if sdk == 'homebrew':
          if mesa:
              raise ValueError('Native SDK Mesa packaging is not implemented')
 -        return {'title': 'OrbisFox SDK Test', 'title_id': 'ORHB00001',
 -                'content_id': 'IV0000-ORHB00001_00-ORBISFOXPROBE000',
 -                'package_name': 'OrbisFox-Homebrew.pkg',
+-                'profile': '/data/orbisfox/homebrew-profile'}
 +        # PS4Search identity (homebrew SDK lane). Profile path unchanged.
 +        return {'title': 'PS4Search', 'title_id': 'PSSR00001',
 +                'content_id': 'IV0000-PSSR00001_00-PS4SEARCH0000000',
 +                'package_name': 'PS4Search.pkg',
-                 'profile': '/data/orbisfox/homebrew-profile'}
++                'profile': '/data/orbisfox/ps4search-profile'}
      title_id = 'ORME00001' if mesa else 'ORBF00001'
      return {'title': 'OrbisFox Mesa Test' if mesa else 'OrbisFox',
+             'title_id': title_id,
 diff --git a/scripts/package-gecko.py b/scripts/package-gecko.py
-index 642411d..b188fbe 100644
+index 642411d..735ca13 100644
 --- a/scripts/package-gecko.py
 +++ b/scripts/package-gecko.py
 @@ -24,6 +24,7 @@ COMMON_DIALOG_ATTRIBUTE_SYSTEM = 0x20
@@ -5684,6 +5965,15 @@ index 642411d..b188fbe 100644
 +UPDATE_CONFIG = next(path for path in (ROOT / 'build/ps4search-update-config.json', ROOT / 'assets/update-config.json') if path.is_file())
  IDENTITY = runpy.run_path(str(ROOT / 'scripts/gecko-package-identity.py'))
  
+ 
+@@ -219,7 +220,7 @@ def native_package_report(report, app, native):
+                   legacy_allocator_stdio_mapping_interposition_excluded=True,
+                   ffmpeg_source_and_configuration_match_linked_application=True,
+                   native_cpp_shutdown_console_verified=False,
+-                  profile='/data/orbisfox/homebrew-profile', cache='/data/orbisfox/homebrew-cache',
++                  profile='/data/orbisfox/ps4search-profile', cache='/data/orbisfox/ps4search-cache',
+                   scope='Isolated native-SDK SWGL test; no console, Mesa or binary redistribution certification')
+     return result
  
 @@ -321,6 +322,19 @@ def main(argv=None):
              (ROOT / 'gecko/orbisfox/fixtures/browser-shell-model.js', 'gecko/chrome/orbisfox/content/browser-shell-model.js'),
@@ -5714,6 +6004,21 @@ index 642411d..b188fbe 100644
      }
      # Exact public source and reproducible configuration for the added static
      # LGPL codecs accompany the binary, not proprietary SDK material.
+diff --git a/src/native_chrome.cpp b/src/native_chrome.cpp
+index b6c49fa..67c9ff4 100644
+--- a/src/native_chrome.cpp
++++ b/src/native_chrome.cpp
+@@ -113,7 +113,9 @@ uint32_t NativeChrome::input(uint32_t buttons,int x,int y){
+   if((pressed&8192)&&hover_>=0){const auto& c=scene_.controls[hover_];if(c.command>=10&&c.command<=12){swallowMiddle_=true;activate(c.command+10);}}
+   if((pressed&1)&&hover_>=0){swallowPrimary_=true;pressed_=hover_;}
+   if((released&1)&&swallowPrimary_&&pressed_>=0){const int which=pressed_;pressed_=-1;if(which==hover_&&unsigned(which)<scene_.count&&scene_.controls[which].enabled)activate(scene_.controls[which].command);}
+-  if(pressed&(512|1024)){
++  // Fullscreen: L1/R1 seek the video 10 s (13/14) instead of switching tabs.
++  if((pressed&(512|1024))&&scene_.fullscreen){push(pressed&512?13:14,nullptr);mask|=512|1024;}
++  else if(pressed&(512|1024)){
+    unsigned index=0,total=0;for(auto& tab:scene_.tabs)if(*tab){if(!strcmp(tab,*desiredTab_?desiredTab_:scene_.active))index=total;++total;}
+    if(total){const unsigned next=(index+((pressed&512)?total-1:1))%total;activate(10+int(next));}mask|=512|1024;
+   }
 diff --git a/tests/browser_shell_host_test.js b/tests/browser_shell_host_test.js
 index 0ca815f..fe44301 100644
 --- a/tests/browser_shell_host_test.js
@@ -5902,3 +6207,76 @@ index 3b71ee5..948feb4 100644
              self.assertFalse(report['installed'] or report['launched'] or report['capture']['new_reader'])
              with patch.object(DEPLOY, 'candidate') as candidate, \
                      patch('sys.argv', ['deploy', '--host', 'console.example.test', '--sdk', 'homebrew', '--capture']), \
+diff --git a/tests/mesa_package_test.py b/tests/mesa_package_test.py
+index f7837e6..9a1bccb 100644
+--- a/tests/mesa_package_test.py
++++ b/tests/mesa_package_test.py
+@@ -30,12 +30,12 @@ class MesaPackageTests(unittest.TestCase):
+         script=r'''
+ const assert=require('node:assert/strict'),vm=require('node:vm');
+ const context={};vm.runInNewContext(HELPER,context);
+-for(const value of ['/data/orbisfox/gecko-profile','/data/orbisfox/mesa-profile','/data/orbisfox/homebrew-profile']) {
++for(const value of ['/data/orbisfox/gecko-profile','/data/orbisfox/mesa-profile','/data/orbisfox/ps4search-profile']) {
+  const Cc={'@mozilla.org/process/environment;1':{getService(){return {get(name){assert.equal(name,'HOME');return value;}};}}};
+  assert.equal(context.getTrustedProfilePath(Cc,{}),value);
+ }
+ for(const value of ['',undefined,'/tmp/profile','/data/orbisfox/mesa-profile/../gecko-profile',
+- '/data/orbisfox/homebrew-profile/../gecko-profile','/data/orbisfox/homebrew-profile-unsafe']) {
++ '/data/orbisfox/ps4search-profile/../gecko-profile','/data/orbisfox/ps4search-profile-unsafe']) {
+  const Cc={'@mozilla.org/process/environment;1':{getService(){return {get(){return value;}};}}};
+  assert.throws(()=>context.getTrustedProfilePath(Cc,{}));
+ }
+@@ -55,8 +55,8 @@ for(const value of ['',undefined,'/tmp/profile','/data/orbisfox/mesa-profile/../
+                 flags=['-DORBISFOX_HOMEBREW_SDK'] if native else []
+                 if mesa:flags.append('-DMOZ_ORBIS_MESA')
+                 actual=subprocess.check_output(['clang++','-E','-P','-x','c++',*flags,'-'],input=selection,text=True)
+-                profile='homebrew-profile' if native else 'mesa-profile' if mesa else 'gecko-profile'
+-                cache='homebrew-cache' if native else 'mesa-cache' if mesa else 'cache'
++                profile='ps4search-profile' if native else 'mesa-profile' if mesa else 'gecko-profile'
++                cache='ps4search-cache' if native else 'mesa-cache' if mesa else 'cache'
+                 self.assertIn('profilePath = "/data/orbisfox/'+profile+'"',actual)
+                 self.assertIn('cachePath = "/data/orbisfox/'+cache+'"',actual)
+                 self.assertEqual(actual.count('profilePath = '),1)
+diff --git a/tests/native_chrome_test.py b/tests/native_chrome_test.py
+index a584cfb..59d36c2 100644
+--- a/tests/native_chrome_test.py
++++ b/tests/native_chrome_test.py
+@@ -66,6 +66,12 @@ int main(){
+  assert(chrome.take(out,sizeof(out))&&!strcmp(out,"8:"));assert(!chrome.modal());
+  // Full bounded queue: reject further commands, never overwrite accepted work.
+  for(int i=0;i<20;++i){chrome.input(1024,800,500);chrome.input(0,800,500);}int n=0;while(chrome.take(out,sizeof(out)))++n;assert(n==16);
++ // PS4Search: in fullscreen L1/R1 seek the video (13/14) and never switch tabs.
++ ChromeScene full{};NativeChrome player;
++ assert(parse_chrome_scene("2|1|1|content|content|content-1||100|",full)&&full.fullscreen);player.update(full);
++ assert(player.input(512,800,500)&512);player.input(0,800,500);assert(player.take(out,sizeof(out))&&!strcmp(out,"13:"));
++ assert(player.input(1024,800,500)&1024);player.input(0,800,500);assert(player.take(out,sizeof(out))&&!strcmp(out,"14:"));
++ assert(!player.take(out,sizeof(out)));
+ }
+ '''
+   with tempfile.TemporaryDirectory() as directory:
+diff --git a/tests/storage_probe_test.js b/tests/storage_probe_test.js
+index 098b8b4..2eca02c 100644
+--- a/tests/storage_probe_test.js
++++ b/tests/storage_probe_test.js
+@@ -36,7 +36,7 @@ function run(failure = '', profile = '/data/orbisfox/gecko-profile') {
+ }
+ for (let cycle = 0; cycle < 32; ++cycle) {
+   for (const profile of ['/data/orbisfox/gecko-profile', '/data/orbisfox/mesa-profile',
+-                         '/data/orbisfox/homebrew-profile']) {
++                         '/data/orbisfox/ps4search-profile']) {
+     const good = run('', profile); assert(good.result, String(good.error)); assert(!good.error);
+     assert.equal(good.opens, 2); assert.equal(good.closes, 2); assert.equal(good.reads, 3); assert.equal(good.finalizes, 3);
+     assert.deepEqual(good.trace.map(s => s.split(' ')[0]), ['CREATE', 'BEGIN', 'INSERT', 'COMMIT', 'BEGIN', 'UPDATE', 'ROLLBACK']);
+@@ -47,9 +47,9 @@ for (let cycle = 0; cycle < 32; ++cycle) {
+       if (['sql', 'missing', 'reopen'].includes(failure)) assert(bad.closes > 0);
+     }
+   }
+-  for (const profile of ['/data/elsewhere', '/data/orbisfox/homebrew-profile-unsafe',
+-                         '/data/orbisfox/homebrew-profile/../gecko-profile',
+-                         '/data/orbisfox/homebrew-profile/']) {
++  for (const profile of ['/data/elsewhere', '/data/orbisfox/ps4search-profile-unsafe',
++                         '/data/orbisfox/ps4search-profile/../gecko-profile',
++                         '/data/orbisfox/ps4search-profile/']) {
+     const bad = run('', profile); assert(!bad.result);
+     assert.match(String(bad.error), /Invalid trusted storage probe profile/);
+     assert.equal(bad.opens, 0); assert.equal(bad.trace.length, 0);
