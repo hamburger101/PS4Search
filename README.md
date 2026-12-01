@@ -147,7 +147,21 @@ are manual.
 
 ### Publish a release
 
-1. Bump `VERSION` (for example `0.1.0` → `0.2.0`) and build as above.
+This repository publishes updates from
+[github.com/hamburger101/PS4Search/releases](https://github.com/hamburger101/PS4Search/releases).
+From Windows, with the GitHub CLI logged in (`gh auth login`), it takes one command:
+
+1. Bump `VERSION` (for example `0.1.0` → `0.2.0`) and commit.
+2. Run:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1 -Notes "What changed"
+   ```
+   It builds the PKG with the update URL built in and signs `update.json`. It then pushes and
+   creates release `v<VERSION>` with both files, marked latest.
+
+To do the same by hand (or from Linux):
+
+1. Bump `VERSION` and build as above.
 2. Sign the manifest for that PKG and the URL it will be downloaded from:
    ```sh
    node tools/update-signing.js publish --pkg dist/PS4Search.pkg --url https://github.com/<you>/PS4Search/releases/download/v0.2.0/PS4Search.pkg --notes "What changed"
@@ -189,7 +203,9 @@ node tests/ps4search_eme_test.js
 ```
 patches/0001-ps4search.patch   all PS4Search changes to OrbisFox v0.69-alpha
 engine/                        (generated) pinned OrbisFox checkout with the patch applied
-scripts/                       bootstrap, build, build-windows.ps1 (one-command WSL build), deploy, WSL prerequisites
+scripts/                       bootstrap, build, build-windows.ps1 (one-command WSL build),
+                               release-windows.ps1 (build + sign + GitHub release), deploy, WSL prerequisites
+keys/update-public.txt         public half of the update signing key (built into every PKG)
 tests/                         Node tests for tab policy, media attach, memory governor, updater, ClearKey EME, shell integration
 tools/update-signing.js        update key generation and signed update.json publishing
 VERSION                        PS4Search version used by auto-update
