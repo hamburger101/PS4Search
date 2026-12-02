@@ -41,7 +41,7 @@ if [ "$free_gb" -lt 45 ]; then
   echo "warning: less than 45 GB free; the build may run out of space" >&2
 fi
 
-"$ROOT/scripts/bootstrap.sh"
+bash "$ROOT/scripts/bootstrap.sh"
 
 # Host-side checks of PS4Search's own code before the long engine build.
 node "$ROOT/tests/ps4search_modules_test.js"
