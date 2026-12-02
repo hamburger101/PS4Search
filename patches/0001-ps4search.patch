@@ -6308,7 +6308,7 @@ index 5348c46..8f82e83 100644
    file.initWithPath(profile + "/mozstorage-bringup.sqlite");
    let connection = null;
 diff --git a/gecko/orbisfox/native/main.cpp b/gecko/orbisfox/native/main.cpp
-index b1a8bc5..38db09a 100644
+index b1a8bc5..38174cf 100644
 --- a/gecko/orbisfox/native/main.cpp
 +++ b/gecko/orbisfox/native/main.cpp
 @@ -437,11 +437,11 @@ int main() {
@@ -6326,7 +6326,19 @@ index b1a8bc5..38db09a 100644
  #elif defined(MOZ_ORBIS_MESA)
    constexpr const char* profilePath = "/data/orbisfox/mesa-profile";
    constexpr const char* cachePath = "/data/orbisfox/mesa-cache";
-@@ -659,7 +659,7 @@ int main() {
+@@ -451,6 +451,11 @@ int main() {
+ #endif
+   mkdir(cachePath, 0700);
+   mkdir(profilePath, 0700);
++  // PS4Search: the native stdio startup probe (when diagnostics are off), Gecko's
++  // local app-data directory and ANGLE's temp directory all use this fixed path.
++  // On a console that never ran the old OrbisFox lane it does not exist, the
++  // stdio probe fails and startup stops with "Unable to continue (code 1)".
++  mkdir("/data/orbisfox/cache", 0700);
+   setenv("TMPDIR", cachePath, 1);
+   setenv("HOME", profilePath, 1);
+   // The pinned engine ignores the historical remote-autostart preference.
+@@ -659,7 +664,7 @@ int main() {
    state.shellControls = false; // Native ended/error screen always keeps Options exit.
    for (;;) {
      fill_rect(state.surface, 0, 0, width, height, {16,24,40,255});
