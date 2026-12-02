@@ -6361,6 +6361,33 @@ index 054dc8f..9d8c0f8 100644
      if args.portable_baseline:
          command.extend(['--disable-jit', '--enable-portable-baseline-interp',
                          '--enable-portable-baseline-interp-force'])
+diff --git a/scripts/fetch-swgl.py b/scripts/fetch-swgl.py
+index ed37f4a..692ecbe 100644
+--- a/scripts/fetch-swgl.py
++++ b/scripts/fetch-swgl.py
+@@ -3,6 +3,7 @@
+ import concurrent.futures
+ import hashlib
+ import json
++import os
+ from pathlib import Path
+ import urllib.request
+ 
+@@ -18,7 +19,13 @@ TREES = {
+ 
+ 
+ def download(url):
+-    request = urllib.request.Request(url, headers={'User-Agent': 'OrbisFox-build'})
++    headers = {'User-Agent': 'OrbisFox-build'}
++    # PS4Search: anonymous GitHub API calls from shared cloud runners hit the
++    # rate limit; the GitHub Actions build passes its read-only job token.
++    token = os.environ.get('GITHUB_TOKEN')
++    if token and url.startswith('https://api.github.com/'):
++        headers['Authorization'] = 'Bearer ' + token
++    request = urllib.request.Request(url, headers=headers)
+     with urllib.request.urlopen(request, timeout=60) as response:
+         return response.read()
+ 
 diff --git a/scripts/gecko-package-identity.py b/scripts/gecko-package-identity.py
 index b591b9b..789adcc 100644
 --- a/scripts/gecko-package-identity.py

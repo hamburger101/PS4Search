@@ -75,6 +75,10 @@ jobs:
       - name: Build, test and verify the PKG
         # Ends before the job limit so the compiler cache is still saved.
         timeout-minutes: 320
+        env:
+          # Read-only job token for the engine's GitHub API source listings
+          # (anonymous calls from shared runners hit the rate limit).
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
           bash scripts/build.sh 2>&1 | tee build.log
