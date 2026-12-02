@@ -23,6 +23,9 @@ jobs:
     env:
       PS4SEARCH_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/update.json
       JOBS: "4"
+      # OrbisFox's browser UI test expects a local time zone other than UTC (it
+      # checks that history dates are not labelled "UTC"); runners default to UTC.
+      TZ: Europe/Amsterdam
       # Compiler cache kept between runs (see "Restore compiler cache").
       PS4SEARCH_COMPILER_CACHE: ${{ github.workspace }}/../compiler-cache
     steps:
