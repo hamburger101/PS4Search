@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: MIT
+// Runs the real browser-shell-ui.js against a DOM double built from the real
+// browser.xhtml (element tree, ids, data-control/data-command, hidden) and
+// checks PS4Search's chrome features: keyboard address suggestions, the
+// loading bar, ad/tracker blocking in Site information and Settings.
+"use strict";
+const assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm"), path = require("node:path");
+const FIXTURES = path.join(__dirname, "..", "engine", "gecko", "orbisfox", "fixtures");
+const read = name => fs.readFileSync(path.join(FIXTURES, name), "utf8");
+
+class Element {
+  constructor(document, tag = "div", attributes = {}) {
+    this.document = document; this.localName = tag; this.children = []; this.parent = null; this.dataset = {}; this.listeners = {};
+    this.attributes = {}; this.className = ""; this._hidden = false; this.disabled = false; this.value = ""; this._text = "";
+    this.selectionStart = 0; this.selectionEnd = 0;
+    this.style = {values: {}, getPropertyValue(name) { return this.values[name] || ""; }, setProperty(name, value) { this.values[name] = value; }};
+    for (const [name, value] of Object.entries(attributes)) this.setAttribute(name, value);
+  }
+  get id() { return this.attributes.id || ""; }
+  get hidden() { return this._hidden; } set hidden(value) { this._hidden = !!value; }
+  get textContent() { return this._text + this.children.map(child => child.textContent).join(""); } set textContent(value) { this.children = []; this._text = String(value); }
+  setAttribute(name, value) {
+    value = String(value); this.attributes[name] = value;
+    if (name === "hidden") this._hidden = true; else if (name === "class") this.className = value;
+    else if (name === "disabled") this.disabled = true; else if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = value;
+  }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  removeAttribute(name) { delete this.attributes[name]; if (name.startsWith("data-")) delete this.dataset[name.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())]; }
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  appendChild(child) { child.parent = this; this.children.push(child); return child; }
+  remove() { if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; }
+  contains(node) { for (let e = node; e; e = e.parent) if (e === this) return true; return false; }
+  descendants() { return this.children.flatMap(child => [child, ...child.descendants()]); }
+  matches(selector) {
+    if (selector === "[data-control]") return "control" in this.dataset;
+    if (selector === "[data-command]") return "command" in this.dataset;
+    if (selector.startsWith(".")) return this.className.split(/\s+/).includes(selector.slice(1));
+    return this.localName === selector;
+  }
+  querySelectorAll(selector) { return this.descendants().filter(e => e.matches(selector)); }
+  getClientRects() { for (let e = this; e; e = e.parent) if (e.hidden) return []; return this.document.body.contains(this) ? [{}] : []; }
+  getBoundingClientRect() { return {left: 0, top: 0, right: 1280, bottom: 720, width: 1280, height: 720}; }
+  focus() { this.document.activeElement = this; } blur() {}
+  click() { if (!this.disabled) for (const fn of this.listeners.click || []) fn({preventDefault() {}}); }
+  select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
+  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+  scrollBy() {}
+}
+
+// Element tree from the real markup (well-formed XHTML).
+function documentFromMarkup() {
+  const document = {activeElement: null, readyState: "complete", listeners: {},
+    addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
+    createElement: tag => new Element(document, tag), createElementNS: (_ns, tag) => new Element(document, tag),
+    getElementById(id) { return this.body.descendants().find(e => e.id === id) || null; },
+    querySelectorAll(selector) { return this.body.descendants().filter(e => e.matches(selector)); }};
+  document.body = new Element(document, "body");
+  const markup = read("browser.xhtml"), body = markup.slice(markup.indexOf("<body>") + 6, markup.indexOf("</body>"));
+  const stack = [document.body];
+  for (const match of body.matchAll(/<(\/?)([A-Za-z][\w:-]*)((?:\s+[\w:-]+="[^"]*")*)\s*(\/?)>|([^<]+)/g)) {
+    const [, closing, tag, attributeText, selfClosing, text] = match;
+    if (text !== undefined) { if (text.trim()) stack.at(-1)._text += text.trim(); continue; }
+    if (closing) { stack.pop(); continue; }
+    const attributes = {}; for (const [, name, value] of (attributeText || "").matchAll(/([\w:-]+)="([^"]*)"/g)) attributes[name] = value;
+    const element = new Element(document, tag.replace(/^xul:/, ""), attributes);
+    stack.at(-1).appendChild(element);
+    if (!selfClosing && !["img", "input", "hr", "br", "path"].includes(tag)) stack.push(element);
+  }
+  return document;
+}
+
+function shell(overrides = {}) {
+  const document = documentFromMarkup(), window = {};
+  const context = vm.createContext({document, window, URL, Intl, Date});
+  for (const file of ["browser-shell-model.js", "ps4search-tabs.js", "browser-shell-ui.js"]) vm.runInContext(read(file), context);
+  const ui = window.OrbisFoxShell, $ = id => document.getElementById(id), calls = [];
+  const content = $("content"); content.frameLoader = {browsingContext: {isActive: true}};
+  let settings = {searchEngine: "google", cursorSpeed: 1, contentBlocking: true};
+  const actions = {
+    navigate: value => { calls.push(["navigate", value]); return true; }, search: value => { calls.push(["search", value]); return true; },
+    settings: () => settings, saveSettings: changes => { settings = {...settings, ...changes}; calls.push(["save", changes]); return true; },
+    keyboardActive() {}, pointer() {}, cancelText() {}, favicon: () => null, faviconRevision: () => 0, zoomValue: () => 100,
+    bookmarks: () => [], bookmarkRevision: () => 0, history: () => [], historyRevision: () => 0, closedTabs: () => [], closedTabsRevision: () => 0,
+    suggestions: text => text.startsWith("vi") ? [{url: "https://video.example/", title: "Video site", kind: "history"}, {url: "https://vim.example/", title: "Vim", kind: "bookmark"}] : [],
+    blocking: () => ({enabled: settings.contentBlocking !== false, site: "news.example", siteAllowed: false, blocked: 7, available: true}),
+    toggleSiteBlocking: () => { calls.push(["toggle-site-blocking"]); return true; },
+    updateStatus: () => ({state: "current", configured: true, current: "0.3.0"}), liveTabs: () => ({live: 1, limit: 3}), tabList: () => [],
+    ...overrides};
+  ui.bind(actions);
+  const state = (location, extra = {}) => ({location, title: "Page", busy: false, error: "", message: "Ready", canBack: false, canForward: false, requested: location, security: "secure", issuer: "", ...extra});
+  const update = (location, gates = {}, extra = {}) => ui.update(state(location, extra), "", {web: true, bookmarksAvailable: true, ...gates});
+  const typeDraft = value => { const draft = $("keyboard-draft"); draft.value = value; draft.setSelectionRange(value.length, value.length); for (const fn of draft.listeners.input) fn(); };
+  return {ui, $, calls, update, typeDraft, document, get settings() { return settings; }};
+}
+
+let passed = 0;
+const test = (name, body) => { body(); ++passed; console.log("ok - " + name); };
+
+test("keyboard: typing shows bookmark/history suggestions; Up from the top row selects, Cross opens", () => {
+  const t = shell();
+  t.update("https://start.example/");
+  t.ui.control("address"); assert(t.ui.isEditing());
+  assert(t.$("keyboard-suggestions").hidden, "nothing suggested for an empty draft");
+  t.typeDraft("vi");
+  const list = t.$("keyboard-suggestions");
+  assert(!list.hidden); assert.equal(list.children.length, 2);
+  assert.match(list.children[0].textContent, /Video site/); assert.equal(list.children[1].dataset.kind, "bookmark");
+  t.ui.control("up");                      // second key row -> digits row
+  assert(!list.children[0].dataset.focused, "suggestions are not selected yet");
+  t.ui.control("up");                      // digits row -> suggestions
+  assert.equal(list.children[0].dataset.focused, "true");
+  assert(!t.$("keyboard-keys").descendants().some(key => key.dataset.focused), "no key looks selected while a suggestion is");
+  t.ui.control("right"); assert.equal(list.children[1].dataset.focused, "true");
+  t.ui.control("down"); assert(!list.children[1].dataset.focused, "Down returns to the keys");
+  assert(t.$("keyboard-keys").children[0].children.some(key => key.dataset.focused), "back on the top key row");
+  t.ui.control("up"); t.ui.control("right"); t.ui.control("cross");
+  assert.deepEqual(t.calls.at(-1), ["navigate", "https://vim.example/"]);
+  assert(!t.ui.isEditing(), "opening a suggestion closes the keyboard");
+  assert(t.$("keyboard-suggestions").hidden); assert.equal(t.$("keyboard-suggestions").children.length, 0);
+});
+
+test("keyboard: without suggestions Up wraps to the bottom row as before; page text never gets suggestions", () => {
+  const t = shell();
+  t.update("https://start.example/");
+  t.ui.control("address"); t.typeDraft("zz");
+  t.ui.control("up"); t.ui.control("up");
+  const rows = t.$("keyboard-keys").children;
+  assert(rows.at(-1).children.some(key => key.dataset.focused), "wrapped to the bottom row");
+  t.ui.control("cancel");
+  t.ui.editText("vi", {start: 2, end: 2});
+  t.typeDraft("vid");
+  assert(t.$("keyboard-suggestions").hidden, "page text fields are not address fields");
+});
+
+test("loading bar: shown with progress while a page loads, hidden on Home, when done and in fullscreen", () => {
+  const t = shell(), bar = t.$("load-progress");
+  t.update("https://slow.example/", {progress: 0.42}, {busy: true});
+  assert(!bar.hidden); assert.equal(bar.style.getPropertyValue("--progress"), "40%");
+  t.update("https://slow.example/", {progress: 0}, {busy: true});
+  assert.equal(bar.style.getPropertyValue("--progress"), "8%", "a sliver shows before the first bytes");
+  t.update("https://slow.example/", {progress: null});
+  assert(bar.hidden, "hidden when the load finishes");
+  t.update("file:///app0/assets/offline.html", {progress: 0.5}, {busy: true});
+  assert(bar.hidden, "not over the Home screen");
+  t.update("https://slow.example/", {progress: 0.5}, {busy: true}); t.ui.setContentFullscreen(true, "https://slow.example");
+  t.update("https://slow.example/", {progress: 0.6}, {busy: true});
+  assert(bar.hidden, "not over fullscreen video");
+});
+
+test("site information shows blocked requests; Close is focused first; the switch toggles and returns to the page", () => {
+  const t = shell();
+  t.update("https://news.example/story");
+  t.$("site-identity").click();
+  assert(!t.$("site-panel").hidden);
+  assert.equal(t.$("site-blocking").textContent, "Blocked 7 ad and tracker requests on this page.");
+  assert(!t.$("site-blocking-toggle").hidden); assert.equal(t.$("site-blocking-toggle").textContent, "Turn off blocking for this site");
+  assert.equal(t.document.activeElement.dataset.command, "page", "Close is focused, so a quick Cross cannot change blocking");
+  t.$("site-blocking-toggle").click();
+  assert.deepEqual(t.calls.at(-1), ["toggle-site-blocking"]); assert(t.$("site-panel").hidden);
+});
+
+test("site information on Home and with blocking off in Settings", () => {
+  const t = shell();
+  t.update("file:///app0/assets/offline.html");
+  t.$("site-identity").click();
+  assert(t.$("site-blocking").hidden); assert(t.$("site-blocking-toggle").hidden);
+  t.ui.control("cancel");
+  const off = shell({blocking: () => ({enabled: false, site: "news.example", siteAllowed: false, blocked: 0, available: true})});
+  off.update("https://news.example/"); off.$("site-identity").click();
+  assert.equal(off.$("site-blocking").textContent, "Ad and tracker blocking is off in Settings.");
+  assert(off.$("site-blocking-toggle").hidden);
+});
+
+test("settings: the ad and tracker blocking switch saves and shows its state", () => {
+  const t = shell();
+  t.update("https://news.example/");
+  t.ui.control("menu"); t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "settings").click();
+  const toggle = t.$("content-blocking");
+  assert.equal(toggle.textContent, "Block ads and trackers: On"); assert.equal(toggle.getAttribute("aria-checked"), "true");
+  toggle.click();
+  assert.equal(t.settings.contentBlocking, false); assert.equal(toggle.textContent, "Block ads and trackers: Off");
+  assert.match(t.$("settings-status").textContent, /Reload open pages/);
+  toggle.click(); assert.equal(t.settings.contentBlocking, true);
+});
+
+console.log(passed + " PS4Search chrome UI tests passed");

@@ -25,11 +25,20 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 | EME / DRM (Widevine, PlayReady, FairPlay) | **Not possible.** No licensed Widevine CDM exists for PS4/FreeBSD, and Sony's PlayReady is a private system library. Netflix, Disney+, Prime Video and Spotify will not play. |
 | EME ClearKey (`org.w3.clearkey`) | **Yes.** Gecko's own ClearKey module needs a plugin process, which this single-process build can't start. So PS4Search implements the EME API in page script and decrypts Common Encryption (`cenc`, AES-128-CTR) fragmented MP4 before it reaches MSE. It uses WebCrypto on HTTPS pages and software AES elsewhere. It works with dash.js and Shaka ClearKey streams. `cbcs` (common in HLS) is refused with a clear error. |
 | 20 tabs | **Yes.** Up to 20 open tabs. At most 3 are *loaded* at once (configurable 1–3). Other tabs are suspended and reload, with their scroll position, when selected. |
-| Low memory use | Lean Gecko cache prefs and no back/forward page cache. Tabs are suspended LRU-first. On low memory, PS4Search drops to one loaded tab and runs a shrinking GC. |
+| Low memory use | Lean Gecko cache prefs and no back/forward page cache. Tabs are suspended LRU-first. On low memory, PS4Search drops to one loaded tab and runs a shrinking GC. The built-in ad and tracker blocker keeps a lot of third-party script out of pages. |
 | Live streams (YouTube/Twitch live), WebSockets | Known OrbisFox problems, inherited. They may not work yet. |
 | WebGL, WebAssembly | Off (no GPU path, no JIT). |
 
 ### PS4Search features beyond the native browser
+- **Ad and tracker blocker**, on by default: third-party requests to about 200 well-known
+  advertising and tracking services are cancelled before they are sent, so pages load faster and
+  use less memory on the interpreter-only engine. Site information (the lock) shows how many
+  requests were blocked and can turn blocking off for one site; Settings › Privacy turns it off
+  everywhere. Ads a site serves from its own domain (YouTube's, for example) are not blocked.
+- **Address suggestions** from your bookmarks and history while you type on the on-screen
+  keyboard: press Up from the top key row, Left/Right to choose, Cross to open.
+- **Loading bar** under the toolbar while a page loads.
+- **Per-site zoom**: zoom a page once and every page of that site opens at that zoom.
 - 20 tabs, plus an **All tabs** grid (Options › All tabs). The grid shows which tabs are loaded, suspended or playing.
 - **Website mode**: Standard / Desktop sites / Mobile sites. Mobile sites are lighter and faster on PS4.
 - **Tabs kept loaded** setting (1–3), to trade memory for instant switching.
@@ -42,7 +51,22 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 
 ## Build the PKG
 
-The engine is compiled from source, which needs Linux. On Windows, use **WSL2**.
+The engine is compiled from source, which needs Linux. There are two ways to get it.
+
+### In the cloud (nothing to install)
+
+The **Build PKG** GitHub Actions workflow (`.github/workflows/build.yml`) builds, tests and
+verifies the PKG on a GitHub-hosted Ubuntu machine. Start it from the repository's **Actions**
+tab (Build PKG › Run workflow) or with:
+```powershell
+gh workflow run build.yml --repo hamburger101/PS4Search --ref master
+```
+A build takes roughly 1.5–2.5 hours. The PKG and its `.sha256` are then attached to the run
+as the **PS4Search-pkg** artifact (kept 14 days), with the full log as **build-log**. Cloud
+builds have the repository's update URL built in. Nothing is signed there: the update signing
+key stays on your PC (see *Publish a release*).
+
+### On your PC with WSL2
 
 **Disk and time:** a build needs about **34 GB** on C: while it runs, for the Ubuntu
 build environment with its sources, toolchains and compiler output (budget 45 GB to be safe).
@@ -100,7 +124,7 @@ SDK, Gecko, Rust, LLVM runtimes and FFmpeg sources (hash-checked). No proprietar
 | Right stick | Scroll |
 | Cross | Click |
 | Circle | Back out / Escape |
-| Square | Address bar / keyboard |
+| Square | Address bar / keyboard (Up from the top key row picks a suggestion) |
 | Triangle | Reload; **play/pause in fullscreen** |
 | L1 / R1 | Previous / next tab (wraps from the last tab to the first); **seek 10 s in fullscreen** |
 | L2 / R2 | Back / forward (R2 = Enter while typing) |
@@ -155,15 +179,20 @@ This repository publishes updates from
 [github.com/hamburger101/PS4Search/releases](https://github.com/hamburger101/PS4Search/releases).
 From Windows, with the GitHub CLI logged in (`gh auth login`), it takes one command:
 
-1. Bump `VERSION` (for example `0.1.0` → `0.2.0`) and commit.
+1. Bump `VERSION` (for example `0.2.0` → `0.3.0`) and commit.
 2. Run:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1 -Notes "What changed"
    ```
-   It builds the PKG with the update URL built in and signs `update.json`. It then pushes and
-   creates release `v<VERSION>` with both files, marked latest. After the build it removes the
-   Ubuntu build environment to give the disk space back; add `-KeepBuildTools` if you plan
-   several releases in a row (each one then takes minutes instead of over an hour).
+   It pushes, starts the **Build PKG** workflow in the cloud and waits for it (keeping the PC
+   awake), downloads the PKG and checks its SHA-256. It then signs `update.json` **on your PC**
+   with `keys\update-private.pem` (the key is never uploaded) and creates release
+   `v<VERSION>` with both files, marked latest. Nothing is installed on the PC.
+
+   Options: `-RunId <id>` publishes the PKG of an earlier successful cloud run instead of
+   building again; `-Local` builds in WSL on this PC instead (the Ubuntu build environment is
+   removed afterwards unless you add `-KeepBuildTools`); `-SkipBuild` publishes the PKG
+   already in `dist\`.
 
 To do the same by hand (or from Linux):
 
@@ -207,12 +236,13 @@ node tests/ps4search_eme_test.js
 ## Repository layout
 
 ```
+.github/workflows/build.yml    cloud build of the PKG (GitHub Actions)
 patches/0001-ps4search.patch   all PS4Search changes to OrbisFox v0.69-alpha
 engine/                        (generated) pinned OrbisFox checkout with the patch applied
 scripts/                       bootstrap, build, build-windows.ps1 (one-command WSL build),
-                               release-windows.ps1 (build + sign + GitHub release), deploy, WSL prerequisites
+                               release-windows.ps1 (cloud build + local signing + GitHub release), deploy, WSL prerequisites
 keys/update-public.txt         public half of the update signing key (built into every PKG)
-tests/                         Node tests for tab policy, media attach, memory governor, updater, ClearKey EME, shell integration
+tests/                         Node tests for tab policy, media attach, memory governor, updater, ClearKey EME, blocker, suggestions, shell integration and chrome UI
 tools/update-signing.js        update key generation and signed update.json publishing
 VERSION                        PS4Search version used by auto-update
 testpages/                     on-console test suite
@@ -222,7 +252,8 @@ tools/make_artwork.py          regenerates the PS4Search icon and splash
 Key PS4Search sources (inside the patch, under `engine/gecko/orbisfox/fixtures/`):
 `ps4search-tabs.js` (20-tab/3-live policy), `ps4search-memory.js` (memory-pressure governor),
 `ps4search-media.js` (HLS/DASH attach in a content-principal sandbox), `ps4search-update.js`
-(signed-manifest updater), `ps4search-eme.js` (ClearKey EME with CENC decryption), plus changes to
+(signed-manifest updater), `ps4search-eme.js` (ClearKey EME with CENC decryption), `ps4search-blocker.js`
+(third-party ad/tracker request blocking), plus changes to
 `browser-shell-host.js`, `browser-shell-ui.js`, `browser.xhtml`, `default-prefs.js` and the
 package identity.
 

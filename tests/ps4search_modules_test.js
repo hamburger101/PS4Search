@@ -2,7 +2,7 @@
 // Host-side tests for PS4Search's own policy modules (no console required).
 "use strict";
 const assert = require("node:assert/strict");
-const path = require("node:path");
+const path = require("node:path"), vm = require("node:vm"), fs = require("node:fs");
 const fixtures = path.join(__dirname, "..", "engine", "gecko", "orbisfox", "fixtures");
 const Tabs = require(path.join(fixtures, "ps4search-tabs.js"));
 const Media = require(path.join(fixtures, "ps4search-media.js"));
@@ -145,6 +145,70 @@ test("memory governor drops to one live tab and recovers after a delay", () => {
   assert.equal(governor.limit(10000 + Memory.RECOVERY_DELAY_MS), 3);
   governor.setPreferred(1);
   assert.equal(governor.limit(10000 + Memory.RECOVERY_DELAY_MS), 1);
+});
+
+const Blocker = require(path.join(fixtures, "ps4search-blocker.js"));
+
+test("blocker: listed hosts match with their subdomains only", () => {
+  assert.equal(Blocker.listed("securepubads.g.doubleclick.net"), "doubleclick.net");
+  assert.equal(Blocker.listed("WWW.Google-Analytics.com."), "google-analytics.com");
+  assert.equal(Blocker.listed("notdoubleclick.net"), null);
+  assert.equal(Blocker.listed("doubleclick.net.example.org"), null);
+  assert.equal(Blocker.listed("www.google.com"), null, "search, sign-in and video hosts are not listed");
+  for (const safe of ["gstatic.com", "googleapis.com", "fbcdn.net", "twimg.com", "ytimg.com", "googlevideo.com", "recaptcha.net", "cloudflare.com", "jsdelivr.net", "akamaihd.net"])
+    assert.equal(Blocker.listed("x." + safe), null, safe + " must never be blocked");
+  assert(Blocker.HOSTS.size > 150);
+});
+
+test("blocker: only third-party subresources are blocked, never pages, and never with blocking off", () => {
+  const block = (requestHost, topHost, extra = {}) => Blocker.shouldBlock({requestHost, topHost, ...extra});
+  assert.equal(block("ad.doubleclick.net", "news.example"), true);
+  assert.equal(block("ad.doubleclick.net", "news.example", {document: true}), false);
+  assert.equal(block("ad.doubleclick.net", "news.example", {enabled: false}), false);
+  assert.equal(block("ad.doubleclick.net", "www.doubleclick.net"), false, "first party");
+  assert.equal(block("cdn.news.example", "news.example"), false);
+  assert.equal(block("ad.doubleclick.net", ""), false, "no top-level site known");
+  assert.equal(block("ads.yahoo.com", "mail.yahoo.com"), false, "same site via the registrable domain");
+  assert.equal(Blocker.fallbackSite("a.b.news.co.uk"), "news.co.uk");
+  assert.equal(Blocker.fallbackSite("www.example.com"), "example.com");
+  assert.equal(block("x.criteo.com", "shop.example", {site: () => { throw new Error("no eTLD data"); }}), true, "falls back when the eTLD service fails");
+});
+
+test("blocker: per-site exceptions are normalised, bounded and persisted", () => {
+  const saved = [];
+  const list = new Blocker.Exceptions('["WWW.News.Example", "bad host", 5, "news.example"]', value => saved.push(value));
+  assert.deepEqual(list.snapshot(), ["news.example"]);
+  assert(list.has("www.news.example"));
+  assert.equal(Blocker.shouldBlock({requestHost: "ad.doubleclick.net", topHost: "www.news.example", exceptions: list}), false);
+  assert.equal(list.toggle("shop.example"), true); assert.equal(list.toggle("www.shop.example"), false);
+  assert.deepEqual(JSON.parse(saved.at(-1)), ["news.example"]);
+  assert.throws(() => list.toggle(""), /websites/);
+  const full = new Blocker.Exceptions(JSON.stringify(Array.from({length: 250}, (_, i) => "site" + i + ".example")));
+  assert.equal(full.snapshot().length, Blocker.MAX_EXCEPTIONS);
+  assert.throws(() => full.toggle("one-more.example"), /200/);
+  const failing = new Blocker.Exceptions("[]", () => { throw new Error("disk full"); });
+  assert.throws(() => failing.toggle("a.example")); assert.equal(failing.has("a.example"), false, "unsaved changes are not applied");
+});
+
+test("suggestions: host prefixes rank first, bookmarks before history, bounded", () => {
+  const context = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(fixtures, "browser-shell-model.js"), "utf8") + ";this.Model=OrbisFoxShellModel;", context);
+  const suggest = (...args) => JSON.parse(JSON.stringify(context.Model.suggestions(...args)));
+  const history = [
+    {url: "https://www.youtube.com/watch?v=1", title: "A video", visits: 3},
+    {url: "https://www.youtube.com/", title: "YouTube", visits: 9},
+    {url: "https://news.example/you-and-me", title: "Story", visits: 50},
+    {url: "https://example.org/", title: "Your account", visits: 1},
+  ];
+  assert.deepEqual(suggest("yout", [], history).map(item => item.url), ["https://www.youtube.com/", "https://www.youtube.com/watch?v=1"]);
+  const you = suggest("you", [{url: "https://you.example/", title: "Saved"}], history);
+  assert.equal(you[0].url, "https://you.example/"); assert.equal(you[0].kind, "bookmark");
+  assert(suggest("you", [], history, 8).some(item => item.url === "https://example.org/"), "title word prefix matches");
+  assert.equal(suggest("you", [], history, 2).length, 2);
+  assert.deepEqual(suggest("", [], history), []); assert.deepEqual(suggest("?you", [], history), []); assert.deepEqual(suggest("@ddg you", [], history), []);
+  assert.deepEqual(suggest("ou", [], history), [], "two-letter infixes are too vague");
+  assert.deepEqual(suggest("tub", [], history).map(item => item.url).slice(0, 1), ["https://www.youtube.com/"], "three letters match anywhere");
+  assert.deepEqual(suggest("x", [{url: "javascript:alert(1)", title: "x"}], [{url: "file:///etc/x", title: "x"}]), [], "only web addresses");
 });
 
 console.log(passed + " PS4Search module tests passed");

@@ -28,7 +28,7 @@ function harness({settings = "{}", session = "[]", steps, updateIO = null, compo
         this.listener.onStateChange({DOMWindow: win}, null, 12, 0);
         this.listener.onStateChange({DOMWindow: win}, null, 20, 0);
       },
-      stop() { calls.push(["stop", id]); }};
+      stop() { calls.push(["stop", id]); }, reload() { calls.push(["reload", id]); this.loadURI({spec: this.document.documentURI}); }};
     const progress = {addProgressListener(l) { nav.listener = l; }, removeProgressListener() { calls.push(["remove-listener", id]); }};
     const e = {id, nav, contentWindow: win, docShell: {QueryInterface: iface => iface === Ci.nsIWebProgress ? progress : nav},
       frameLoader: {browsingContext: {isContent: true, useRemoteTabs: false, useRemoteSubframes: false}},
@@ -262,6 +262,71 @@ test("ClearKey: new content windows get EME stubs; DRM key systems reject withou
   assert.equal(sandboxes, 0, "no sandbox for a DRM probe");
   const chromeDoc = {navigator: {}, MediaSource: class {}, SourceBuffer: class {}, HTMLMediaElement: class {}, document: {nodePrincipal: {isContentPrincipal: false}}};
   observer.observe(chromeDoc); assert.equal(chromeDoc.navigator.requestMediaKeySystemAccess, undefined, "chrome/system windows untouched");
+});
+
+// A Gecko HTTP channel double as seen by "http-on-modify-request".
+function request(t, host, {tab = "content", type = 2, top = undefined} = {}) {
+  const channel = {cancelled: null, URI: {asciiHost: host},
+    loadInfo: {externalContentPolicyType: type,
+      browsingContext: tab === null ? null : {top: {embedderElement: t.elements.get(tab), currentWindowGlobal: top ? {documentURI: {spec: top}} : null}}},
+    cancel(status) { this.cancelled = status; }};
+  t.observers["http-on-modify-request"].observe({QueryInterface: () => channel});
+  return channel.cancelled !== null;
+}
+
+test("blocker: third-party ad/tracker requests are cancelled and counted; pages, first parties and the shell are not", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://news.example/story")); },
+    t => {
+      assert(t.observers["http-on-modify-request"], "host observes outgoing HTTP requests");
+      assert.equal(request(t, "securepubads.g.doubleclick.net"), true, "listed third-party script blocked");
+      assert.equal(request(t, "www.google-analytics.com"), true);
+      assert.equal(request(t, "cdn.news.example"), false, "unlisted host allowed");
+      assert.equal(request(t, "ad.doubleclick.net", {type: 6}), false, "top-level page loads are never blocked");
+      assert.equal(request(t, "ad.doubleclick.net", {tab: null}), false, "shell-owned requests (updates, favicons) are never blocked");
+      assert.equal(request(t, "stats.doubleclick.net", {top: "https://www.doubleclick.net/"}), false, "a listed host is allowed on its own site");
+      const state = t.actions.blocking();
+      assert.equal(state.blocked, 2); assert.equal(state.site, "news.example"); assert.equal(state.enabled, true); assert.equal(state.siteAllowed, false);
+    },
+    t => { // Per-site switch: saved, the page reloads, and the site's requests pass.
+      assert(t.actions.toggleSiteBlocking());
+      assert(t.calls.some(c => c[0] === "reload"), "page reloads to apply");
+      same(JSON.parse(t.prefs["orbisfox.browser.blockingExceptions"]), ["news.example"]);
+      assert.equal(t.actions.blocking().siteAllowed, true); assert.equal(t.actions.blocking().blocked, 0, "count resets with the reload");
+      assert.equal(request(t, "securepubads.g.doubleclick.net"), false);
+      assert(t.actions.toggleSiteBlocking()); assert.equal(request(t, "securepubads.g.doubleclick.net"), true, "turned back on");
+    },
+    t => { // The global setting turns blocking off everywhere.
+      assert(t.actions.saveSettings({contentBlocking: false}));
+      assert.equal(request(t, "securepubads.g.doubleclick.net"), false);
+      assert.equal(t.actions.blocking().enabled, false);
+    },
+  ]});
+});
+
+test("site zoom: zooming remembers the level for the site; other sites open at the default", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://zoom.example/a")); },
+    t => { assert(t.actions.zoom(10)); assert(t.actions.zoom(10)); assert.equal(t.actions.zoomValue(), 120);
+      same(JSON.parse(t.prefs["orbisfox.browser.siteZoom"]), {"zoom.example": 120}); },
+    t => { assert(t.actions.navigate("https://other.example/")); assert.equal(t.actions.zoomValue(), 100, "another site opens at the default zoom"); },
+    t => { assert(t.actions.navigate("https://www.zoom.example/b")); assert.equal(t.actions.zoomValue(), 120, "the remembered level applies to the whole site");
+      assert.equal(t.elements.get("content").frameLoader.browsingContext.fullZoom, 1.2); },
+    t => { assert(t.actions.zoom(0)); same(JSON.parse(t.prefs["orbisfox.browser.siteZoom"]), {}, "back at the default: the entry is dropped"); },
+  ]});
+});
+
+test("address suggestions come from bookmarks and history", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://video.example/watch")); },
+    t => { assert(t.actions.navigate("https://news.example/")); assert(t.actions.toggleBookmark()); },
+    t => {
+      same(t.actions.suggestions("vid").map(item => item.url), ["https://video.example/watch"]);
+      const news = t.actions.suggestions("news");
+      assert.equal(news[0].url, "https://news.example/"); assert.equal(news[0].kind, "bookmark");
+      same(t.actions.suggestions(""), []); same(t.actions.suggestions("?news"), [], "forced searches get no address suggestions");
+    },
+  ]});
 });
 
 (async () => {
