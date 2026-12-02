@@ -27,7 +27,7 @@ jobs:
       # checks that history dates are not labelled "UTC"); runners default to UTC.
       TZ: Europe/Amsterdam
       # Compiler cache kept between runs (see "Restore compiler cache").
-      PS4SEARCH_COMPILER_CACHE: ${{ github.workspace }}/../compiler-cache
+      PS4SEARCH_COMPILER_CACHE: /home/runner/compiler-cache
     steps:
       - name: Free disk space
         # The build needs ~35 GB; the runner image ships with large SDKs this
