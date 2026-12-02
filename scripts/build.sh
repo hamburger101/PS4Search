@@ -134,10 +134,46 @@ fi
 [ -d .deps/rust-sysroot ] || python3 scripts/bootstrap-rust.py
 #  - the patched native Rust sysroot, which build-homebrew-rust.py only verifies
 [ -d .deps/rust-homebrew-sysroot ] || python3 scripts/bootstrap-homebrew-rust.py
+# Optional compiler cache, turned on by PS4SEARCH_COMPILER_CACHE=<dir> (the
+# GitHub Actions build keeps that directory between runs). ccache serves the
+# PS4 C/C++ compiles and host clang (as "clang"/"clang++" ahead on PATH),
+# sccache the PS4 Rust compiles. A rebuild after a small change then reuses
+# almost every object instead of recompiling the engine.
+CACHE_ENV=()
+if [ -n "${PS4SEARCH_COMPILER_CACHE:-}" ] && command -v ccache >/dev/null; then
+  mkdir -p "$PS4SEARCH_COMPILER_CACHE/ccache" "$ENGINE/build/ccache-bin"
+  ln -sf "$(command -v ccache)" "$ENGINE/build/ccache-bin/clang"
+  ln -sf "$(command -v ccache)" "$ENGINE/build/ccache-bin/clang++"
+  # The SDK is unpacked fresh on each runner (new file times) and clang 23
+  # comes from nightly packages, so identify the compiler by its version.
+  export CCACHE_DIR="$PS4SEARCH_COMPILER_CACHE/ccache" CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-5G}" \
+    CCACHE_COMPILERCHECK='%compiler% -dumpversion' \
+    CCACHE_SLOPPINESS=include_file_mtime,include_file_ctime,time_macros
+  ccache -z >/dev/null
+  CACHE_ENV+=(PS4SEARCH_CCACHE="$(command -v ccache)" PATH="$ENGINE/build/ccache-bin:$PATH")
+  if command -v sccache >/dev/null; then
+    export SCCACHE_DIR="$PS4SEARCH_COMPILER_CACHE/sccache" SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-3G}" \
+      SCCACHE_IDLE_TIMEOUT=0
+    sccache --start-server >/dev/null 2>&1 || true
+    sccache -z >/dev/null 2>&1 || true
+    CACHE_ENV+=(PS4SEARCH_RUSTC_WRAPPER="$(command -v sccache)")
+  fi
+  echo "==> Compiler cache: $PS4SEARCH_COMPILER_CACHE ($(du -sh "$PS4SEARCH_COMPILER_CACHE" | cut -f1) restored)"
+fi
+cache_stats() {
+  [ "${#CACHE_ENV[@]}" -gt 0 ] || return 0
+  echo "==> Compiler cache statistics ($1)"
+  ccache -s || true
+  command -v sccache >/dev/null && { sccache -s || true; }
+}
 # Release lane only: no debug/sanitizer lanes. The producers fetch the pinned
-# Gecko, Rust, LLVM runtime and FFmpeg sources themselves.
-python3 scripts/build-gecko-app.py --sdk homebrew --portable-baseline --jobs "$JOBS"
-python3 scripts/package-gecko.py --sdk homebrew --resource-format omni
+# Gecko, Rust, LLVM runtime and FFmpeg sources themselves. Each producer
+# verifies the pinned SDK itself, so its compiler calls need not re-check it.
+env PS4SEARCH_SDK_VERIFIED=1 "${CACHE_ENV[@]}" \
+  python3 scripts/build-gecko-app.py --sdk homebrew --portable-baseline --jobs "$JOBS"
+cache_stats engine
+env "${CACHE_ENV[@]}" python3 scripts/package-gecko.py --sdk homebrew --resource-format omni
+cache_stats package
 python3 scripts/verify-gecko-package.py --sdk homebrew
 
 mkdir -p "$ROOT/dist"

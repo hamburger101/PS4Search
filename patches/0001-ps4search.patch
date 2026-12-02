@@ -6347,6 +6347,20 @@ index b1a8bc5..38174cf 100644
      char message[120];
      snprintf(message, sizeof(message), "Unable to continue (code %d). Please restart OrbisFox.", result);
      text(state.surface, 40, 120, message, 2, {235,242,255,255});
+diff --git a/scripts/configure-gecko-layout.py b/scripts/configure-gecko-layout.py
+index 054dc8f..9d8c0f8 100644
+--- a/scripts/configure-gecko-layout.py
++++ b/scripts/configure-gecko-layout.py
+@@ -182,6 +182,9 @@ def main():
+     if native_sdk:
+         # Retain ABI caches; generic FreeBSD otherwise defaults the interpreter to -O1.
+         command.extend(['--disable-cargo-incremental', '--enable-optimize=-O2'])
++        # PS4Search: every producer strips DWARF after linking, so generating it
++        # only slows the compile and link and fills the disk and compiler cache.
++        command.append('--disable-debug-symbols')
+     if args.portable_baseline:
+         command.extend(['--disable-jit', '--enable-portable-baseline-interp',
+                         '--enable-portable-baseline-interp-force'])
 diff --git a/scripts/gecko-package-identity.py b/scripts/gecko-package-identity.py
 index b591b9b..789adcc 100644
 --- a/scripts/gecko-package-identity.py
@@ -6367,6 +6381,51 @@ index b591b9b..789adcc 100644
      title_id = 'ORME00001' if mesa else 'ORBF00001'
      return {'title': 'OrbisFox Mesa Test' if mesa else 'OrbisFox',
              'title_id': title_id,
+diff --git a/scripts/homebrew-cc.py b/scripts/homebrew-cc.py
+index decd817..212e8a7 100755
+--- a/scripts/homebrew-cc.py
++++ b/scripts/homebrew-cc.py
+@@ -71,10 +71,19 @@ def compiler_command(arguments, *, root=ROOT):
+ 
+ 
+ def main():
+-    # Fetching is explicit; a compile must not download or replace SDK inputs.
+-    fetch = runpy.run_path(str(ROOT / 'scripts/fetch-homebrew-sdk.py'))
+-    fetch['verify_sdk']()
+-    return subprocess.call(compiler_command(sys.argv[1:]))
++    # PS4Search: the engine producers verify the pinned SDK before they build.
++    # PS4Search's build sets PS4SEARCH_SDK_VERIFIED for those producers so the
++    # thousands of compiler calls do not each re-hash the whole SDK.
++    if os.environ.get('PS4SEARCH_SDK_VERIFIED') != '1':
++        # Fetching is explicit; a compile must not download or replace SDK inputs.
++        fetch = runpy.run_path(str(ROOT / 'scripts/fetch-homebrew-sdk.py'))
++        fetch['verify_sdk']()
++    command = compiler_command(sys.argv[1:])
++    # PS4Search: optional compiler cache (ccache) for object compiles only.
++    launcher = os.environ.get('PS4SEARCH_CCACHE')
++    if launcher and '-c' in sys.argv[1:]:
++        command = [launcher] + command
++    return subprocess.call(command)
+ 
+ 
+ if __name__ == '__main__':
+diff --git a/scripts/homebrew-rustc.py b/scripts/homebrew-rustc.py
+index 16ad239..25d20be 100755
+--- a/scripts/homebrew-rustc.py
++++ b/scripts/homebrew-rustc.py
+@@ -24,5 +24,10 @@ for i, arg in enumerate(args):
+     elif arg == '--target' and i + 1 < len(args) and Path(args[i + 1]).stem == 'x86_64-orbis-freebsd':
+         sys.exit('Old SDK Rust target passed to the native SDK driver')
+ os.environ['RUSTC_BOOTSTRAP'] = '1'
+-os.execvp('rustc', ['rustc', '-Zunstable-options', '--sysroot',
+-                     str(ROOT / '.deps/rust-homebrew-sysroot'), *args])
++command = ['rustc', '-Zunstable-options', '--sysroot',
++           str(ROOT / '.deps/rust-homebrew-sysroot'), *args]
++# PS4Search: optional Rust compiler cache (sccache), set only for the engine build.
++wrapper = os.environ.get('PS4SEARCH_RUSTC_WRAPPER')
++if wrapper:
++    command = [wrapper] + command
++os.execvp(command[0], command)
 diff --git a/scripts/package-gecko.py b/scripts/package-gecko.py
 index 642411d..2dfc1cc 100644
 --- a/scripts/package-gecko.py

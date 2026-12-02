@@ -12,7 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-pkg
+  # One build per branch at a time; builds of different branches may overlap.
+  group: build-pkg-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -22,6 +23,8 @@ jobs:
     env:
       PS4SEARCH_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/update.json
       JOBS: "4"
+      # Compiler cache kept between runs (see "Restore compiler cache").
+      PS4SEARCH_COMPILER_CACHE: ${{ github.workspace }}/../compiler-cache
     steps:
       - name: Free disk space
         # The build needs ~35 GB; the runner image ships with large SDKs this
@@ -51,9 +54,24 @@ jobs:
           node-version: 22
 
       - name: Install build prerequisites
-        run: bash scripts/setup-wsl-prereqs.sh
+        run: |
+          bash scripts/setup-wsl-prereqs.sh
+          sudo apt-get install -y ccache sccache || sudo apt-get install -y ccache
+
+      # ccache/sccache objects from the latest earlier run. A run on master
+      # saves caches every branch can use; a branch run saves its own. The key
+      # changes with the OrbisFox pin (scripts/bootstrap.sh), which starts over.
+      # GitHub keeps 10 GB of caches per repository and drops the oldest.
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.PS4SEARCH_COMPILER_CACHE }}
+          key: compiler-v1-${{ hashFiles('scripts/bootstrap.sh') }}-${{ github.run_id }}
+          restore-keys: compiler-v1-${{ hashFiles('scripts/bootstrap.sh') }}-
 
       - name: Build, test and verify the PKG
+        # Ends before the job limit so the compiler cache is still saved.
+        timeout-minutes: 320
         run: |
           [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
           bash scripts/build.sh 2>&1 | tee build.log
@@ -62,6 +80,19 @@ jobs:
       - name: Disk use after the build
         if: always()
         run: df -h /
+
+      # Saved even when the build failed or timed out: the objects compiled so
+      # far make the next attempt faster.
+      - name: Save compiler cache
+        if: always()
+        run: |
+          sccache --stop-server 2>/dev/null || true
+          du -sh "$PS4SEARCH_COMPILER_CACHE" || true
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ${{ env.PS4SEARCH_COMPILER_CACHE }}
+          key: compiler-v1-${{ hashFiles('scripts/bootstrap.sh') }}-${{ github.run_id }}
 
       - name: Upload PKG
         uses: actions/upload-artifact@v4

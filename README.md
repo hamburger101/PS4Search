@@ -61,7 +61,7 @@ tab (Build PKG › Run workflow) or with:
 ```powershell
 gh workflow run build.yml --repo hamburger101/PS4Search --ref master
 ```
-A build takes roughly 1.5–2.5 hours. The PKG and its `.sha256` are then attached to the run
+The first build compiles the whole engine and takes several hours. Builds keep a compiler cache (ccache and sccache) between runs, so later builds reuse the objects that did not change and finish much sooner. The PKG and its `.sha256` are then attached to the run
 as the **PS4Search-pkg** artifact (kept 14 days), with the full log as **build-log**. Cloud
 builds have the repository's update URL built in. Nothing is signed there: the update signing
 key stays on your PC (see *Publish a release*).
