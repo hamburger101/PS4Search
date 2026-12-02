@@ -35,7 +35,11 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
   use less memory on the interpreter-only engine. Site information (the lock) shows how many
   requests were blocked and can turn blocking off for one site; Settings › Privacy turns it off
   everywhere. Ads a site serves from its own domain (YouTube's, for example) are not blocked.
-- **Address suggestions** from your bookmarks and history while you type on the on-screen
+- **PS4 system keyboard** for the address bar, search and text fields on pages, with the
+  console's own languages and layouts. Confirming in a search box also submits the search.
+  Password fields use the built-in keyboard, which hides what you type. If the system keyboard
+  cannot open, the built-in keyboard opens instead; Settings › Keyboard can also choose it always.
+- **Address suggestions** from your bookmarks and history while you type on the built-in
   keyboard: press Up from the top key row, Left/Right to choose, Cross to open.
 - **Loading bar** under the toolbar while a page loads.
 - **Per-site zoom**: zoom a page once and every page of that site opens at that zoom.
@@ -124,7 +128,7 @@ SDK, Gecko, Rust, LLVM runtimes and FFmpeg sources (hash-checked). No proprietar
 | Right stick | Scroll |
 | Cross | Click |
 | Circle | Back out / Escape |
-| Square | Address bar / keyboard (Up from the top key row picks a suggestion) |
+| Square | Address bar (opens the PS4 keyboard; on the built-in keyboard, Up from the top key row picks a suggestion) |
 | Triangle | Reload; **play/pause in fullscreen** |
 | L1 / R1 | Previous / next tab (wraps from the last tab to the first); **seek 10 s in fullscreen** |
 | L2 / R2 | Back / forward (R2 = Enter while typing) |

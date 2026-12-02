@@ -183,4 +183,74 @@ test("settings: the ad and tracker blocking switch saves and shows its state", (
   toggle.click(); assert.equal(t.settings.contentBlocking, true);
 });
 
+function systemShell(extra = {}) {
+  const opened = [];
+  const t = shell({systemKeyboard: () => true, keyboardActive: value => opened.push(["active", value]),
+    openKeyboard: draft => { opened.push(["address", draft]); return true; },
+    openTextKeyboard: draft => { opened.push(["text", draft]); return true; },
+    commitText: (value, submit) => { opened.push(["commit", value, submit]); return true; }, ...extra});
+  t.opened = opened; return t;
+}
+
+test("keyboard: the address bar opens the PS4 system keyboard, and its text is opened", () => {
+  const t = systemShell();
+  t.update("https://start.example/");
+  t.ui.control("address");
+  assert(t.ui.isEditing()); assert(t.$("keyboard-panel").hidden, "the built-in keyboard stays closed");
+  assert.deepEqual(t.opened.slice(0, 2), [["address", "https://start.example/"], ["active", true]]);
+  t.ui.finishAddressKeyboard(2, "wiki.example");
+  assert(!t.ui.isEditing()); assert.deepEqual(t.calls.at(-1), ["navigate", "wiki.example"]);
+  assert.deepEqual(t.opened.at(-1), ["active", false]);
+});
+
+test("keyboard: cancelling the PS4 keyboard keeps the page and the old address", () => {
+  const t = systemShell();
+  t.update("https://start.example/");
+  t.ui.control("address"); t.ui.finishAddressKeyboard(3, "");
+  assert(!t.ui.isEditing()); assert.equal(t.$("address").value, "https://start.example/");
+  assert(!t.calls.some(call => call[0] === "navigate"));
+});
+
+test("keyboard: if the PS4 keyboard fails, the built-in one opens with the same draft and is used from then on", () => {
+  const t = systemShell();
+  t.update("https://start.example/");
+  t.ui.control("address"); t.ui.finishAddressKeyboard(4, "");
+  assert(t.ui.isEditing()); assert(!t.$("keyboard-panel").hidden);
+  assert.equal(t.$("keyboard-draft").value, "https://start.example/");
+  assert.match(t.$("keyboard-note").textContent, /PS4 keyboard could not open/);
+  t.ui.control("cancel"); assert(!t.ui.isEditing());
+  const asked = t.opened.filter(call => call[0] === "address").length;
+  t.ui.control("address"); assert(!t.$("keyboard-panel").hidden, "straight to the built-in keyboard");
+  assert.equal(t.opened.filter(call => call[0] === "address").length, asked);
+});
+
+test("keyboard: when the PS4 keyboard refuses to open, the built-in one opens at once", () => {
+  const t = systemShell({openKeyboard: () => false});
+  t.update("https://start.example/");
+  t.ui.control("address"); assert(t.ui.isEditing()); assert(!t.$("keyboard-panel").hidden);
+});
+
+test("keyboard: page fields use the PS4 keyboard; search boxes submit, passwords stay on the built-in keyboard", () => {
+  const t = systemShell();
+  t.update("https://news.example/");
+  t.ui.editText("cats", {submit: true}); assert(t.$("keyboard-panel").hidden);
+  assert.deepEqual(t.opened.find(call => call[0] === "text"), ["text", "cats"]);
+  t.ui.finishAddressKeyboard(2, "dogs");
+  assert.deepEqual(t.opened.find(call => call[0] === "commit"), ["commit", "dogs", true]); assert(!t.ui.isEditing());
+  t.ui.editText("secret", {password: true});
+  assert(!t.$("keyboard-panel").hidden, "passwords are masked by the built-in keyboard");
+  assert.equal(t.opened.filter(call => call[0] === "text").length, 1);
+});
+
+test("settings: the keyboard choice saves, and Built-in keeps the PS4 keyboard closed", () => {
+  const t = systemShell();
+  t.update("https://start.example/");
+  t.ui.control("menu"); t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "settings").click();
+  assert.equal(t.$("keyboard-system").getAttribute("aria-pressed"), "true");
+  t.$("keyboard-builtin").click();
+  assert.equal(t.settings.keyboard, "builtin"); assert.equal(t.$("keyboard-builtin").getAttribute("aria-pressed"), "true");
+  t.ui.control("cancel"); t.ui.control("address");
+  assert(!t.$("keyboard-panel").hidden); assert(!t.opened.some(call => call[0] === "address"));
+});
+
 console.log(passed + " PS4Search chrome UI tests passed");

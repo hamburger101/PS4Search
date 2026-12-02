@@ -3817,7 +3817,7 @@ index 0000000..8726f9a
 @@ -0,0 +1 @@
 +{"version":"0.1.0","manifestURL":"","publicKey":""}
 diff --git a/gecko/orbisfox/fixtures/browser-shell-host.js b/gecko/orbisfox/fixtures/browser-shell-host.js
-index 3b4d1d8..bf9bcd3 100644
+index 3b4d1d8..b7d0cb1 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-host.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-host.js
 @@ -166,7 +166,13 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
@@ -4136,17 +4136,40 @@ index 3b4d1d8..bf9bcd3 100644
    });
    const validField=field=>field?.isConnected&&field.ownerDocument?.nodePrincipal.isSystemPrincipal===false&&!field.disabled&&!field.readOnly&&
      (field.localName==="textarea"||field.localName==="input"&&["text","search","email","url","tel","password"].includes(field.type));
-@@ -486,6 +664,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -430,7 +608,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+     const field=doc.activeElement;
+     if(!validField(field)||hit!==field||field.value.length>512)return false;
+     textTarget={tab:active,field,document:doc,rootDocument:active.nav.document,draft:field.value};
+-    ui.editText(field.value,{password:field.type==='password',multiline:field.localName==='textarea',maxLength:field.maxLength,
++    // PS4Search: the system keyboard closes with one confirm press, so search boxes submit on it.
++    const submit=field.type==='search'||['search','go','send'].includes(field.enterKeyHint)||['searchbox','combobox'].includes(field.getAttribute?.('role'));
++    ui.editText(field.value,{password:field.type==='password',multiline:field.localName==='textarea',maxLength:field.maxLength,submit,
+       start:field.selectionStart??field.value.length,end:field.selectionEnd??field.value.length});return true;
+   });
+   const updateText=(text,start,end)=>{
+@@ -479,14 +659,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+        target.document.activeElement!==field||field.value!==target.draft)throw new Error('Page text target changed; Enter not sent');
+     host.sendEnter();textTarget=null;return true;
+   });
+-  const commitText=text=>action(()=>{
++  const commitText=(text,submit=false)=>action(()=>{
+     const target=textTarget;
+     if(!target||target.tab!==active||active.nav.document!==target.rootDocument||!validField(target.field)||target.field.ownerDocument!==target.document||target.field.value!==target.draft||typeof text!=="string"||text.length>512)
+       throw new Error("Page text target changed; text not applied");
      target.field.focus();target.field.select();
      const enabled=target.document.defaultView.windowUtils.sendContentCommandEvent("insertText",null,text);
      if(!enabled)throw new Error("Real content editor rejected text input");
+-    textTarget=null;host.log("Browser UI: trusted content-editor text command applied; no text logged");return true;
 +    // Typed page text marks the tab as holding an edited form until it
 +    // navigates, so suspension cannot discard it.
 +    target.tab.formDirty=true;
-     textTarget=null;host.log("Browser UI: trusted content-editor text command applied; no text logged");return true;
++    textTarget=null;host.log("Browser UI: trusted content-editor text command applied; no text logged");
++    if(submit===true&&target.document.activeElement===target.field&&validField(target.field))host.sendEnter();
++    return true;
    });
    const popup=(uri,info,where,flags,principal,policy,loadNow=false,referrer=null)=>{
-@@ -508,8 +689,44 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+     if(tabMutation)throw new Error("Tab operation already in progress");tabMutation=true;
+@@ -508,8 +693,44 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      return tab;
      } finally {tabMutation=false;}
    };
@@ -4192,7 +4215,7 @@ index 3b4d1d8..bf9bcd3 100644
      host.setDiagnosticsEnabled?.(host.diagnosticsEnabled===true);
      controls=new OrbisFoxShellModel.Controller();chrome=host.createChromeBrowser(1280,720);
      chrome.loadURI(io.newURI(CHROME),{triggeringPrincipal:ssm.getSystemPrincipal()});
-@@ -533,6 +750,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -533,6 +754,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
            const candidate=win.wrappedJSObject.OrbisFoxShell;
            if(!candidate?.ready||!candidate.contentElement()?.docShell){if(Date.now()-started>15000)throw new Error("Chrome/content readiness timeout");return;}
            ui=candidate;
@@ -4200,7 +4223,7 @@ index 3b4d1d8..bf9bcd3 100644
            ui.bind({navigate:text=>action(()=>load(text==="home"?homeTarget():OrbisFoxShellModel.navigationText(text,settings.snapshot().searchEngine))),search:text=>action(()=>load(OrbisFoxShellModel.homeAddress(text,settings.snapshot().searchEngine))),
              settings:()=>({...settings.snapshot(),diagnostics:host.diagnosticsEnabled===true}),
              setDiagnostics:value=>action(()=>{host.setDiagnosticsEnabled(value===true);return true;}),
-@@ -542,11 +760,33 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -542,11 +764,33 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
                // the old default (and the current tab); manual zooms are kept.
                if(changes.defaultZoom!==undefined)for(const tab of tabs){const context=tab.element?.frameLoader?.browsingContext;
                  if(context&&(tab===active||tab.zoom===oldZoom)){tab.zoom=changes.defaultZoom;context.fullZoom=tab.zoom/100;}}
@@ -4236,7 +4259,7 @@ index 3b4d1d8..bf9bcd3 100644
                if(tabs.length<OrbisFoxShellModel.MAX_TABS){const tab=newTab(item.url);if(tab.pending!==item.url&&tab.model.requested!==item.url)return false;}
                else if(!load(item.url))return false;
                closedTabs.remove(index);return true;}),
-@@ -561,7 +801,16 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -561,7 +805,16 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
                if(!mask)throw Error("Site data clearing unavailable");
                service.deleteData(mask,{onDataDeleted(failed){host.log("Browser UI: cookies/site data cleared failedFlags="+(failed>>>0));try{done?.((failed>>>0)===0);}catch(_){}}});
                return true;}),
@@ -4254,7 +4277,7 @@ index 3b4d1d8..bf9bcd3 100644
              find:(text,backwards=false)=>action(()=>{if(typeof text!=='string'||!text.trim()||text.length>512)throw Error('Enter text to find');const finder=active.nav.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIWebBrowserFind);finder.searchString=text;finder.wrapFind=true;finder.findBackwards=!!backwards;const found=finder.findNext();active.model.message=found?'Match found':'No match found';return found;}),
              exitContentFullscreen:()=>action(()=>{chrome.docShell.domWindow.windowUtils.exitFullscreen();return true;}),
              escape:()=>action(()=>{host.sendEscape();return true;}),pointer:value=>{pointerRequested=value;host.setPointerInputEnabled(value&&!keyboardReleasePending);},
-@@ -571,13 +820,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -571,13 +824,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
              removeBookmark:url=>action(()=>{if(!bookmarks)throw Error("Bookmark storage unavailable");bookmarks.remove(url);return true;}),
              clearHistory:()=>action(()=>{if(!history)throw Error("History storage unavailable");history.clear();
                // Clearing history also forgets closed tabs and the saved session list.
@@ -4273,7 +4296,15 @@ index 3b4d1d8..bf9bcd3 100644
                try{if(media.paused){host.log('Browser media command: play requested; awaiting actual result');media.play().then(()=>host.log('Browser media command: play resolved paused='+media.paused+' time='+media.currentTime),error=>host.log('Browser media command: play rejected '+String(error).slice(0,180)));}
                  else{media.pause();host.log('Browser media command: pause requested paused='+media.paused);}return true;
                }finally{handling.destruct();}
-@@ -606,7 +857,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -587,6 +842,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+               const added=bookmarks.toggle(active.model.location,active.nav.document?.title||active.model.title);
+               active.model.message=added?"Bookmark saved":"Bookmark removed";return true;
+             }),
++            systemKeyboard:()=>typeof host.openAddressKeyboard==='function'&&typeof host.openTextKeyboard==='function',
+             openKeyboard:draft=>{const opened=host.openAddressKeyboard(draft);if(opened)keyboardPending="address";return opened;},
+             openTextKeyboard:draft=>{const opened=host.openTextKeyboard(draft);if(opened)keyboardPending="text";return opened;},
+             keyboardConfirm:()=>host.keyboardConfirmButton,commitText,updateText,enterText,cancelText:()=>{textTarget=null;},
+@@ -606,7 +862,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
              openURI:(uri,info,where,flags,principal,policy)=>popup(uri,info,where,flags,principal,policy,true).element.frameLoader.browsingContext,
              openURIInFrame:(uri,params,where,flags,name)=>popup(uri,params.openWindowInfo,where,flags,params.triggeringPrincipal,params.policyContainer,true,params.referrerInfo).element,
              canClose:()=>true,get tabCount(){return tabs.length;},QueryInterface:ChromeUtils.generateQI(["nsIBrowserDOMWindow"])};
@@ -4282,7 +4313,7 @@ index 3b4d1d8..bf9bcd3 100644
              linkData:event=>ChromeUtils.importESModule('resource://gre/modules/BrowserUtils.sys.mjs').BrowserUtils.hrefAndLinkNodeForClickEvent(event),
              checkedURI,ssm,Cc,Ci,popup,log:message=>host.log(message)});
            win.addEventListener('chromelinkclick',middleLink,true);
-@@ -615,7 +866,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -615,7 +871,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
            host.log("Browser UI: privileged shell / real bounded tabs / content separation verified");
          }
          tickPhase(timing,'input');
@@ -4293,7 +4324,7 @@ index 3b4d1d8..bf9bcd3 100644
          if(!active.nav)return;
          if(host.cursorX!==lastX||host.cursorY!==lastY)ui.pointerMoved();lastX=host.cursorX;lastY=host.cursorY;
          const releasedCross=(lastButtons&1)&&!(host.buttons&1)&&!(lastButtons&8190);lastButtons=host.buttons;
-@@ -669,13 +922,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -669,13 +927,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
          const snapshot=network?.snapshot();if(!https&&snapshot?.storage.ok&&snapshot.dns.ok)https=startTrustedHTTPSProbes(Cc,Ci,io,ssm,host,snapshot);
          if(!webWasReady&&gates().web){webWasReady=true;webBecameReady();}
          if(webWasReady&&ticks%30===0)saveSession();
@@ -4311,7 +4342,7 @@ index 3b4d1d8..bf9bcd3 100644
          if(active.model.security!==lastSecurity){lastSecurity=active.model.security;lastNativeScene="";}
          if(host.setNativeChromeState&&ui.nativeChromeScene&&(ticks%30===0||!lastNativeScene)){
            const scene=keyboardReleasePending?'':ui.nativeChromeScene();if(typeof scene==='string'&&scene!==lastNativeScene){host.setNativeChromeState(scene);lastNativeScene=scene;}}
-@@ -688,6 +943,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -688,6 +948,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      tm.spinEventLoopUntil("OrbisFox bounded real-tab shell",()=>!alive);
    }finally{
      try{removeFullscreen?.();}catch(_){}
@@ -4322,10 +4353,10 @@ index 3b4d1d8..bf9bcd3 100644
      const cleanup=(name,callback)=>{try{callback();}catch(error){host.log("ERROR: shell cleanup "+name+": "+error);}};
      if(webWasReady)cleanup("session",()=>saveSession(true));
 diff --git a/gecko/orbisfox/fixtures/browser-shell-model.js b/gecko/orbisfox/fixtures/browser-shell-model.js
-index 6320f0c..393e90a 100644
+index 6320f0c..59fcfe3 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-model.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-model.js
-@@ -70,14 +70,23 @@ var OrbisFoxShellModel = (() => {
+@@ -70,14 +70,24 @@ var OrbisFoxShellModel = (() => {
      if(/^[a-z][a-z0-9+.-]*:\/\//i.test(value)||/^(?:javascript|data|about|chrome|resource|file|view-source|blob|jar|moz-extension|mailto):/i.test(value))return value;
      return homeAddress(value,engine);
    }
@@ -4337,22 +4368,23 @@ index 6320f0c..393e90a 100644
    class Settings {
      constructor(serialized="{}",persist=null){
 -      this.persist=persist;this.value={searchEngine:"google",cursorSpeed:1,defaultZoom:100,colorScheme:"system",homePage:"",restoreSession:false,globalPrivacyControl:false,reducedMotion:false};
-+      this.persist=persist;this.value={searchEngine:"google",cursorSpeed:1,defaultZoom:100,colorScheme:"system",homePage:"",restoreSession:false,globalPrivacyControl:false,reducedMotion:false,liveTabs:3,userAgent:"default",autoUpdate:"download",contentBlocking:true};
++      this.persist=persist;this.value={searchEngine:"google",cursorSpeed:1,defaultZoom:100,colorScheme:"system",homePage:"",restoreSession:false,globalPrivacyControl:false,reducedMotion:false,liveTabs:3,userAgent:"default",autoUpdate:"download",contentBlocking:true,keyboard:"system"};
        try{if(typeof serialized!=="string"||serialized.length>4096)throw Error();const parsed=JSON.parse(serialized);this.validate(parsed);this.value={searchEngine:parsed.searchEngine,cursorSpeed:parsed.cursorSpeed,defaultZoom:parsed.defaultZoom??100,colorScheme:parsed.colorScheme??"system",
 -        homePage:parsed.homePage??"",restoreSession:parsed.restoreSession??false,globalPrivacyControl:parsed.globalPrivacyControl??false,reducedMotion:parsed.reducedMotion??false};}catch(_error){}
 +        homePage:parsed.homePage??"",restoreSession:parsed.restoreSession??false,globalPrivacyControl:parsed.globalPrivacyControl??false,reducedMotion:parsed.reducedMotion??false,
-+        liveTabs:parsed.liveTabs??3,userAgent:parsed.userAgent??"default",autoUpdate:parsed.autoUpdate??"download",contentBlocking:parsed.contentBlocking??true};}catch(_error){}
++        liveTabs:parsed.liveTabs??3,userAgent:parsed.userAgent??"default",autoUpdate:parsed.autoUpdate??"download",contentBlocking:parsed.contentBlocking??true,keyboard:parsed.keyboard??"system"};}catch(_error){}
      }
      validate(value){if(!value || typeof value.searchEngine!=="string" || !Object.hasOwn(SEARCH_ENGINES,value.searchEngine)||!Number.isFinite(value.cursorSpeed)||value.cursorSpeed<0.25||value.cursorSpeed>3||(value.defaultZoom!==undefined&&(!Number.isInteger(value.defaultZoom)||value.defaultZoom<50||value.defaultZoom>200||value.defaultZoom%10))||(value.colorScheme!==undefined&&!["system","light","dark"].includes(value.colorScheme))||
 -      (value.restoreSession!==undefined&&typeof value.restoreSession!=="boolean")||(value.globalPrivacyControl!==undefined&&typeof value.globalPrivacyControl!=="boolean")||(value.reducedMotion!==undefined&&typeof value.reducedMotion!=="boolean"))throw Error("Invalid browser settings");
 +      (value.restoreSession!==undefined&&typeof value.restoreSession!=="boolean")||(value.globalPrivacyControl!==undefined&&typeof value.globalPrivacyControl!=="boolean")||(value.reducedMotion!==undefined&&typeof value.reducedMotion!=="boolean")||
 +      // PS4Search: live (loaded) tabs 1-3 keep the three-content-context invariant.
 +      (value.liveTabs!==undefined&&(!Number.isInteger(value.liveTabs)||value.liveTabs<1||value.liveTabs>MAX_LIVE_TABS))||(value.userAgent!==undefined&&!Object.hasOwn(USER_AGENTS,value.userAgent))||
-+      (value.autoUpdate!==undefined&&!["download","notify","off"].includes(value.autoUpdate))||(value.contentBlocking!==undefined&&typeof value.contentBlocking!=="boolean"))throw Error("Invalid browser settings");
++      (value.autoUpdate!==undefined&&!["download","notify","off"].includes(value.autoUpdate))||(value.contentBlocking!==undefined&&typeof value.contentBlocking!=="boolean")||
++      (value.keyboard!==undefined&&!["system","builtin"].includes(value.keyboard)))throw Error("Invalid browser settings");
        if(value.homePage!==undefined&&value.homePage!==""&&(typeof value.homePage!=="string"||value.homePage.length>1024||!/^https?:\/\//i.test(value.homePage)||resolveAddress(value.homePage,{web:true})!==value.homePage))throw Error("Invalid home page");}
      snapshot(){return {...this.value};}
      // Only known keys are stored, and a saved record must stay loadable.
-@@ -144,10 +153,34 @@ var OrbisFoxShellModel = (() => {
+@@ -144,10 +154,34 @@ var OrbisFoxShellModel = (() => {
      clear(){if(this.items.length){this.items=[];++this.revision;}}
      snapshot(){return this.items.map(item=>({...item}));}
    }
@@ -4390,7 +4422,7 @@ index 6320f0c..393e90a 100644
      return urls;
    }
    // Necko status codes from nsError.h, shown as Firefox-style messages.
-@@ -227,6 +260,6 @@ var OrbisFoxShellModel = (() => {
+@@ -227,6 +261,6 @@ var OrbisFoxShellModel = (() => {
        this.direction = direction; return actions;
      }
    }
@@ -4400,18 +4432,23 @@ index 6320f0c..393e90a 100644
 +    resolveAddress, homeAddress, navigationText, sessionURLs, loadError, suggestions});
  })();
 diff --git a/gecko/orbisfox/fixtures/browser-shell-ui.js b/gecko/orbisfox/fixtures/browser-shell-ui.js
-index 459869a..6299d68 100644
+index 459869a..95edab3 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-ui.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-ui.js
-@@ -21,6 +21,7 @@ function initializeOrbisFoxShell() {
+@@ -20,7 +20,12 @@ function initializeOrbisFoxShell() {
+   let lastIconRevision=-1;
    const contents=new Map([["content",$("content")]]), labels=new Map();
    let actions=null,focused=null,pointer=true,latest=null,nativeEditing=false;
++  // PS4Search: the PS4 system keyboard (IME dialog) opens first. The built-in keyboard is used for
++  // passwords (the system dialog shows them in plain text), when Settings chooses it, or after the
++  // system keyboard fails to open (remembered until restart).
++  let systemRequest=null,systemKeyboardFailed=false;
    let editing="address",fullscreen=false,homeVisible=true,bookmarkSignature=null,historySignature=null,lastStatusMessage='',statusUntil=0;
 +  let stripIds=["content"],tabGridSignature=null,updateInfo=null;
    let bookmarkItems=[],historyItems=[],libraryMode="bookmarks",libraryLimit=64,librarySignature=null,webReady=false,fullscreenNoticeUntil=0,clearConfirmUntil=0,clearPendingSince=0;
    // Local date/time like Firefox's Library; ISO fallback if Intl is absent.
    // The console runtime may not know its time zone; label UTC explicitly then.
-@@ -40,6 +41,17 @@ function initializeOrbisFoxShell() {
+@@ -40,6 +45,17 @@ function initializeOrbisFoxShell() {
      $("browser-header").hidden=enabled;$("browser-footer").hidden=enabled;
      $("fullscreen-button").textContent=enabled?"Exit fullscreen":"Fullscreen · Options to exit";
    };
@@ -4429,7 +4466,7 @@ index 459869a..6299d68 100644
    const empty=list=>{while(list.children.length)list.children[0].remove();};
    const siteButton=(item,id,activate=()=>{if(actions?.navigate(item.url))page();})=>{
      const button=document.createElement("button");button.appendChild(icon(item.url));const title=document.createElement('span');title.textContent=item.title||item.url;button.appendChild(title);button.title=item.url;button.dataset.control=id;button.disabled=!webReady;
-@@ -63,6 +75,32 @@ function initializeOrbisFoxShell() {
+@@ -63,6 +79,32 @@ function initializeOrbisFoxShell() {
        const row=document.createElement("div");row.className="bookmark-row";row.appendChild(siteButton(item,"recent-"+index));list.appendChild(row);
      }
    };
@@ -4462,7 +4499,7 @@ index 459869a..6299d68 100644
    const rowButton=(label,control,handler,disabled=false)=>{const button=document.createElement("button");button.className="library-action";button.textContent=label;button.dataset.control=control;button.disabled=disabled;button.addEventListener("click",handler);return button;};
    const renderLibrary=()=>{
      if($("library-panel").hidden)return;
-@@ -107,15 +145,41 @@ function initializeOrbisFoxShell() {
+@@ -107,15 +149,42 @@ function initializeOrbisFoxShell() {
      const controls=kind==='controls';$('settings-general').hidden=controls;$('settings-controls').hidden=!controls;
      attribute($('settings-general-tab'),'aria-selected',String(!controls));attribute($('settings-controls-tab'),'aria-selected',String(controls));
    };
@@ -4500,12 +4537,13 @@ index 459869a..6299d68 100644
      toggle("gpc-toggle",settings.globalPrivacyControl===true,"Tell websites not to sell or share my data");
      toggle("reduced-motion",settings.reducedMotion===true,"Reduced motion");
 +    toggle("content-blocking",settings.contentBlocking!==false,"Block ads and trackers");
++    for(const mode of ['system','builtin'])attribute($('keyboard-'+mode),'aria-pressed',String((settings.keyboard||'system')===mode));
 +    text($("live-tabs"),"Tabs kept loaded: "+(settings.liveTabs||3)+" of "+OrbisFoxShellModel.MAX_LIVE_TABS);
 +    for(const mode of ['default','desktop','mobile'])attribute($('ua-'+mode),'aria-pressed',String((settings.userAgent||'default')===mode));
      const confirming=Date.now()<clearConfirmUntil;attribute($("clear-site-data"),"data-confirm",String(confirming));
      text($("clear-site-data"),confirming?"Press again to clear all cookies and site data":"Clear cookies and site data…");
      for(const scheme of ['system','light','dark'])attribute($('color-'+scheme),'aria-pressed',String((settings.colorScheme||'system')===scheme));
-@@ -124,28 +188,38 @@ function initializeOrbisFoxShell() {
+@@ -124,28 +193,38 @@ function initializeOrbisFoxShell() {
      rangeVisual('cursor-speed',settings.cursorSpeed*100);rangeVisual('default-zoom',settings.defaultZoom||100);
      attribute($('diagnostics-toggle'),'aria-checked',String(settings.diagnostics===true));
      text($('diagnostics-toggle'),'Save diagnostic logs: '+(settings.diagnostics===true?'On':'Off'));
@@ -4549,7 +4587,7 @@ index 459869a..6299d68 100644
    const focus=e=>{focused?.removeAttribute("data-focused");focused=e;if(e){setPointer(false);e.setAttribute("data-focused","true");e.focus();}};
    const closePanels=()=>{for(const id of panels)$(id).hidden=true;attribute($("site-identity"),"aria-expanded","false");clearConfirmUntil=0;};
    const page=()=>{closePanels();if(latest)$("address").value=latest.location===OrbisFoxShellModel.HOME?"":latest.location;focused?.removeAttribute("data-focused");focused=null;setPointer(true);api.contentElement().focus();};
-@@ -158,8 +232,24 @@ function initializeOrbisFoxShell() {
+@@ -158,8 +237,24 @@ function initializeOrbisFoxShell() {
      [...(symbols?'-.:/?@&#%':shift?'ZXCVBNM.-':'zxcvbnm.-')],
      ['Shift',symbols?'ABC':'Symbols','Space','Delete','←','→','Clear','Enter','Done','Close']
    ];
@@ -4575,7 +4613,7 @@ index 459869a..6299d68 100644
    const renderKeyboard=()=>{
      empty($('keyboard-keys'));keyRows.length=0;
      for(const row of keyboardRows()){
-@@ -172,6 +262,7 @@ function initializeOrbisFoxShell() {
+@@ -172,6 +267,7 @@ function initializeOrbisFoxShell() {
    };
    const closeKeyboard=()=>{
      if(!keyboard)return;keyboard=null;$('keyboard-draft').value='';$('keyboard-password').value='';$('keyboard-panel').hidden=true;empty($('keyboard-keys'));keyRows.length=0;
@@ -4583,7 +4621,7 @@ index 459869a..6299d68 100644
      nativeEditing=false;actions?.keyboardActive?.(false);
    };
    const applyDraft=()=>{
-@@ -183,6 +274,7 @@ function initializeOrbisFoxShell() {
+@@ -183,6 +279,7 @@ function initializeOrbisFoxShell() {
      }else if(editing==='address')$('address').value=draft.value;
      else if(editing==='search')$('home-search').value=draft.value;
      else $('find-text').value=draft.value;
@@ -4591,7 +4629,24 @@ index 459869a..6299d68 100644
      draft.focus();
    };
    // shortcut: code-point movement, not full grapheme/IME composition; extend with multilingual input.
-@@ -219,7 +311,7 @@ function initializeOrbisFoxShell() {
+@@ -211,15 +308,24 @@ function initializeOrbisFoxShell() {
+     if(length>keyboard.limit&&length>=value.length)return;
+     draft.value=value.slice(0,start)+insert+value.slice(end);draft.setSelectionRange(start+insert.length,start+insert.length);applyDraft();
+   };
++  const useSystemKeyboard=options=>!options.password&&!systemKeyboardFailed&&actions?.systemKeyboard?.()===true&&actions.settings?.()?.keyboard!=='builtin';
+   const edit=(kind="address",value=$("address").value,options={})=>{
+     if(nativeEditing||!actions)return;if(fullscreen)setFullscreen(false);closePanels();editing=kind;
++    if(useSystemKeyboard(options)){
++      const opened=kind==='text'?actions.openTextKeyboard?.(value):actions.openKeyboard?.(value);
++      if(opened===true){keyboard=null;nativeEditing=true;systemRequest={kind,value,options};setPointer(false);actions.keyboardActive?.(true);return;}
++    }
++    builtInKeyboard(kind,value,options);
++  };
++  const builtInKeyboard=(kind,value,options)=>{
++    editing=kind;
+     keyboard={...options,original:kind==='text'?'':value,limit:Math.min(512,options.maxLength>=0?options.maxLength:512)};
+     nativeEditing=true;shift=false;symbols=false;keyRow=1;keyColumn=0;
+     $('keyboard-draft').hidden=!!options.password;$('keyboard-password').hidden=!options.password;
      draft=$(options.password?'keyboard-password':'keyboard-draft');draft.maxLength=keyboard.limit;draft.value=value;
      text($('keyboard-title'),kind==='text'?'Page text':kind==='find'?'Find in page':kind==='search'?'Search':'Address / search');
      text($('keyboard-note'),kind==='text'?'Edits reach the page immediately. Circle closes without undoing them.':'Enter submits. Circle discards this draft.');
@@ -4600,17 +4655,18 @@ index 459869a..6299d68 100644
      draft.setSelectionRange(options.start??0,options.end??value.length);
    };
    for(const id of ['keyboard-draft','keyboard-password'])$(id).addEventListener('input',()=>applyDraft());
-@@ -252,6 +344,9 @@ function initializeOrbisFoxShell() {
+@@ -252,6 +358,10 @@ function initializeOrbisFoxShell() {
      else if(name==="restore-session")saveSettings({restoreSession:actions.settings().restoreSession!==true});
      else if(name==="gpc-toggle")saveSettings({globalPrivacyControl:actions.settings().globalPrivacyControl!==true});
      else if(name==="reduced-motion")saveSettings({reducedMotion:actions.settings().reducedMotion!==true});
++    else if(name==="keyboard-system"||name==="keyboard-builtin"){saveSettings({keyboard:name==="keyboard-system"?"system":"builtin"});if(name==="keyboard-system")systemKeyboardFailed=false;}
 +    else if(name==="content-blocking"){const next=actions.settings().contentBlocking===false;saveSettings({contentBlocking:next});
 +      if(actions.settings().contentBlocking===next)text($("settings-status"),"Saved. Reload open pages to apply.");}
 +    else if(name==="site-blocking"){if(actions.toggleSiteBlocking?.()){renderSiteInfo();page();}}
      else if(name==="clear-site-data"){
        // Irreversible: require a second press within five seconds.
        if(Date.now()>=clearConfirmUntil){clearConfirmUntil=Date.now()+5000;renderSettings();text($("settings-status"),"This signs you out of websites. Press again to confirm.");return;}
-@@ -289,6 +384,13 @@ function initializeOrbisFoxShell() {
+@@ -289,6 +399,13 @@ function initializeOrbisFoxShell() {
      else if(name==="diagnostics"){closePanels();$("diagnostic-panel").hidden=false;focus(visibleControls()[0]);}
      else if(name==="exit")actions.exit();
      else if(name==="new-tab"){if(actions.newTab())page();}
@@ -4624,7 +4680,7 @@ index 459869a..6299d68 100644
      else if(name==="close-tab"){actions.closeTab();page();}
      else if(name==="home"&&actions.navigate("home"))page();
    };
-@@ -319,13 +421,13 @@ function initializeOrbisFoxShell() {
+@@ -319,13 +436,13 @@ function initializeOrbisFoxShell() {
      bind(callbacks){if(actions)throw new Error("Shell already bound");actions=callbacks;},
      setContentFullscreen(enabled,origin=''){
        if(enabled){closePanels();setFullscreen(true);page();fullscreenNoticeUntil=Date.now()+5000;
@@ -4640,7 +4696,7 @@ index 459869a..6299d68 100644
        const e=document.createElementNS("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul","browser");
        e.id=id;e.hidden=true;e.setAttribute("type","content");e.setAttribute("flex","1");if(openWindowInfo)e.openWindowInfo=openWindowInfo;
        $("content-deck").appendChild(e);contents.set(id,e);return e;
-@@ -337,6 +439,9 @@ function initializeOrbisFoxShell() {
+@@ -337,6 +454,9 @@ function initializeOrbisFoxShell() {
      removeContent(id){if(!contents.has(id))return;const e=contents.get(id);e.remove();contents.delete(id);},
      renderTabs(tabs,active){
        selected=active;const alive=new Set(tabs.map(t=>t.id));
@@ -4650,7 +4706,7 @@ index 459869a..6299d68 100644
        for(const [id,label] of labels)if(!alive.has(id)){label.container.remove();labels.delete(id);}
        for(const tab of tabs){
          let label=labels.get(tab.id);
-@@ -355,14 +460,16 @@ function initializeOrbisFoxShell() {
+@@ -355,14 +475,16 @@ function initializeOrbisFoxShell() {
              container.appendChild(button);container.appendChild(close);$("tab-buttons").appendChild(container);label={container,button,title,dot,close};
            }labels.set(tab.id,label);
          }
@@ -4668,7 +4724,7 @@ index 459869a..6299d68 100644
        const add=(element,code)=>{if(!element?.getBoundingClientRect)return;const r=element.getBoundingClientRect();
          const x=Math.round(r.left),y=Math.round(r.top),w=Math.round(r.width),h=Math.round(r.height);
          if(!element.hidden&&element.getClientRects().length&&x>=0&&y>=0&&w>0&&h>0&&x+w<=1280&&(code>=43?y>=650&&y+h<=720:y+h<=104))controls.push([code,x,y,w,h,element.disabled?0:1].join(',')+';');};
-@@ -374,8 +481,9 @@ function initializeOrbisFoxShell() {
+@@ -374,8 +496,9 @@ function initializeOrbisFoxShell() {
      nativeCommand(wire){
        if(typeof wire!=='string'||nativeEditing)return false;const match=/^(\d{1,2}):([a-z0-9-]*)$/.exec(wire);if(!match)return false;
        const code=Number(match[1]),target=match[2];
@@ -4680,7 +4736,27 @@ index 459869a..6299d68 100644
        else if(code===1)actions.back();else if(code===2)actions.forward();else if(code===3)actions.reload();
        else if(code===4){actions.navigate('home');page();}else if(code===5)edit();else if(code===7)command('bookmark');else if(code===8){if(!actions.newTab())return false;page();}
        else if(code>=30&&code<=34)command(['fullscreen','bookmark','bookmarks','history','settings'][code-30]);else if(code===36)command('exit');else if(code===37)command('closed-tabs');else if(code===9)command('site-info');else if(code===38)command('find');else if(code===39)command('zoom-out');else if(code===40)command('zoom-in');else if(code===41)command('zoom-reset');else if(code===42)escape();else if(code>=43&&code<=46)command(['find-edit','find-previous','find-next','find-close'][code-43]);else return false;
-@@ -398,12 +506,16 @@ function initializeOrbisFoxShell() {
+@@ -389,21 +512,32 @@ function initializeOrbisFoxShell() {
+     },
+     isEditing(){return nativeEditing;},
+     editText(text,options={}){edit("text",text,options);},
+-    finishAddressKeyboard(status,text){
+-      if(!nativeEditing||keyboard)return;nativeEditing=false;
+-      if(status===2&&typeof text==="string"&&text.length<=512)go(text);
+-      else cancel();
++    finishAddressKeyboard(status,value){
++      if(!nativeEditing||keyboard)return;nativeEditing=false;const request=systemRequest;systemRequest=null;
++      if(request)actions?.keyboardActive?.(false);
++      if(status===2&&typeof value==="string"&&value.length<=512){
++        if(editing==='text'){actions?.commitText?.(value,request?.options?.submit===true);actions?.cancelText?.();page();}
++        else go(value);
++      }else if(status===4&&request){
++        // The system keyboard could not open: continue with the built-in one, same draft.
++        systemKeyboardFailed=true;builtInKeyboard(request.kind,request.value,request.options);
++        text($('keyboard-note'),'The PS4 keyboard could not open, so the built-in keyboard is used.');
++      }else cancel();
+     },
+     pointerMoved(){if(nativeEditing||pointer)return;setPointer(true);focused?.removeAttribute("data-focused");focused=null;},
      control(name){
        if(keyboard){
          if(name==='cancel'||name==='menu')cancel();
@@ -4699,7 +4775,7 @@ index 459869a..6299d68 100644
              keyRow=(keyRow+(name==='up'?-1:1)+keyRows.length)%keyRows.length;keyColumn=Math.min(keyColumn,keyRows[keyRow].length-1);
            }else keyColumn=(keyColumn+(name==='left'?-1:1)+keyRows[keyRow].length)%keyRows[keyRow].length;
            selectKey();
-@@ -411,6 +523,10 @@ function initializeOrbisFoxShell() {
+@@ -411,6 +545,10 @@ function initializeOrbisFoxShell() {
          return;
        }
        if(nativeEditing)return;
@@ -4710,7 +4786,7 @@ index 459869a..6299d68 100644
        if(["left","right","up","down"].includes(name)){
          if(focused===$("default-zoom")&&(name==="left"||name==="right")){saveSettings({defaultZoom:Math.max(50,Math.min(200,Number(focused.value)+(name==='left'?-10:10)))});return;}
          if(focused===$("cursor-speed")&&(name==="left"||name==="right")){
-@@ -432,6 +548,12 @@ function initializeOrbisFoxShell() {
+@@ -432,6 +570,12 @@ function initializeOrbisFoxShell() {
        const revision=actions?.faviconRevision?.()??0;if(revision!==lastIconRevision){lastIconRevision=revision;for(const image of document.querySelectorAll('.site-icon'))setIcon(image,image.dataset.site);}
        const bookmarked=bookmarkItems.some(item=>item.url===state.location);attribute($("bookmark-button"),'aria-pressed',String(bookmarked));attribute($("bookmark-button"),'aria-label',bookmarked?'Remove this bookmark':'Bookmark this page');property($("bookmark-button"),'title',bookmarked?'Remove this bookmark':'Bookmark this page');
        text($("zoom-value"),(actions.zoomValue?.()||100)+'%');
@@ -4723,7 +4799,7 @@ index 459869a..6299d68 100644
        property($("back"),'disabled',!state.canBack);property($("forward"),'disabled',!state.canForward);
        if($("reload").dataset.busy!==String(!!state.busy))$("reload").dataset.busy=String(!!state.busy);property($("reload"),'title',state.busy?"Stop":"Reload");attribute($("reload"),"aria-label",state.busy?"Stop":"Reload");
        if(!api.isEditing()&&document.activeElement!==$("address"))property($("address"),'value',homeVisible?"":state.location);
-@@ -440,6 +562,7 @@ function initializeOrbisFoxShell() {
+@@ -440,6 +584,7 @@ function initializeOrbisFoxShell() {
        attribute($("site-identity"),"data-security",security);text($("security"),SECURITY_LABELS[security]??"");
        attribute($("site-identity"),"aria-label",security==="secure"?"Secure connection — site information":security==="insecure"||security==="broken"?"Connection not secure — site information":"Site information");
        if(lastStatusMessage!==state.message){lastStatusMessage=state.message;if(/^(Found:|Not found:)/.test(state.message))statusUntil=Date.now()+3000;}
@@ -4731,7 +4807,7 @@ index 459869a..6299d68 100644
        if(!$("fullscreen-notice").hidden&&Date.now()>=fullscreenNoticeUntil){$("fullscreen-notice").hidePopover?.();$("fullscreen-notice").hidden=true;}
        property($("browser-footer"),'hidden',fullscreen||!(state.busy||state.error||Date.now()<statusUntil));text($("status"),state.message);if($("status").dataset.error!==String(!!state.error))$("status").dataset.error=String(!!state.error);
        text($("diagnostic-text"),diagnostics);
-@@ -448,6 +571,14 @@ function initializeOrbisFoxShell() {
+@@ -448,6 +593,14 @@ function initializeOrbisFoxShell() {
        // Gecko reports only after every cleaner settles; never leave the user guessing.
        if(clearPendingSince&&Date.now()-clearPendingSince>60000){clearPendingSince=0;text($("settings-status"),"Clearing is taking longer than expected. You can keep browsing.");}
      },
@@ -4788,7 +4864,7 @@ index 7289a4d..74a04d9 100644
 +#site-blocking-toggle{margin:0 8px 8px 0}
 +#content-blocking[aria-checked='true']{border-color:#5fb27a}
 diff --git a/gecko/orbisfox/fixtures/browser.xhtml b/gecko/orbisfox/fixtures/browser.xhtml
-index bea3dce..4cefcd4 100644
+index bea3dce..da280e0 100644
 --- a/gecko/orbisfox/fixtures/browser.xhtml
 +++ b/gecko/orbisfox/fixtures/browser.xhtml
 @@ -1,17 +1,19 @@
@@ -4850,7 +4926,7 @@ index bea3dce..4cefcd4 100644
      <button data-control="menu-home" data-command="home">Home</button>
      <button id="fullscreen-button" data-control="fullscreen" data-command="fullscreen">Fullscreen · Options to exit</button>
      <button data-control="bookmarks" data-command="bookmarks">Bookmarks</button>
-@@ -57,32 +66,39 @@
+@@ -57,32 +66,40 @@
      <div class="zoom-row"><button data-control="zoom-out" data-command="zoom-out" aria-label="Zoom out">−</button><button id="zoom-value" data-control="zoom-reset" data-command="zoom-reset" aria-label="Reset zoom to saved default" title="Reset zoom">100%</button><button data-control="zoom-in" data-command="zoom-in" aria-label="Zoom in">+</button></div>
      <button id="close-tab" data-control="close-tab" data-command="close-tab">Close current tab</button><hr/>
      <button data-control="settings" data-command="settings">Settings</button>
@@ -4872,6 +4948,7 @@ index bea3dce..4cefcd4 100644
 -    <h2>Website appearance</h2><p>Tell websites which color scheme to use. This does not change OrbisFox’s appearance; websites may ignore the preference.</p><div class="engine-options" role="group" aria-label="Website color scheme"><button id="color-system" data-control="color-system" data-command="color-system" aria-pressed="true">System</button><button id="color-light" data-control="color-light" data-command="color-light" aria-pressed="false">Light</button><button id="color-dark" data-control="color-dark" data-command="color-dark" aria-pressed="false">Dark</button></div>
 +    <h2>Website appearance</h2><p>Tell websites which color scheme to use. This does not change PS4Search’s appearance; websites may ignore the preference.</p><div class="engine-options" role="group" aria-label="Website color scheme"><button id="color-system" data-control="color-system" data-command="color-system" aria-pressed="true">System</button><button id="color-light" data-control="color-light" data-command="color-light" aria-pressed="false">Light</button><button id="color-dark" data-control="color-dark" data-command="color-dark" aria-pressed="false">Dark</button></div>
      <div class="diagnostics-row"><button id="reduced-motion" role="switch" aria-checked="false" data-control="reduced-motion" data-command="reduced-motion">Reduced motion: Off</button></div><p class="settings-note">Ask websites to reduce animations. Off by default; websites may ignore this preference or require a reload.</p>
++    <h2>Keyboard</h2><div class="engine-options" role="group" aria-label="Keyboard"><button id="keyboard-system" data-control="keyboard-system" data-command="keyboard-system" aria-pressed="true">PS4 keyboard</button><button id="keyboard-builtin" data-control="keyboard-builtin" data-command="keyboard-builtin" aria-pressed="false">Built-in keyboard</button></div><p class="settings-note">The PS4 keyboard is the system keyboard with its own languages and layouts. Password fields always use the built-in keyboard, which hides what you type. If the PS4 keyboard cannot open, the built-in keyboard opens instead.</p>
      <h2>Default page zoom</h2><label for="default-zoom">Zoom <span id="default-zoom-label">100%</span></label><div id="default-zoom-shell" class="range-shell"><div class="range-visual" aria-hidden="true"><span class="range-fill"></span><span class="range-knob"></span></div><input id="default-zoom" data-control="default-zoom" type="range" min="50" max="200" step="10" value="100" aria-label="Default page zoom"/></div>
 -    <h2>Privacy</h2><div class="diagnostics-row"><button id="gpc-toggle" role="switch" aria-checked="false" data-control="gpc-toggle" data-command="gpc-toggle">Tell websites not to sell or share my data: Off</button></div><div class="diagnostics-row"><button id="clear-site-data" data-control="clear-site-data" data-command="clear-site-data">Clear cookies and site data…</button></div><p class="settings-note">Global Privacy Control sends a standard opt-out signal; websites decide whether to honour it. Clearing removes cookies, site storage and cached files for every website and signs you out. Pages that are loading or playing stop and may need a reload. History and bookmarks are kept.</p>
 +    <h2>Tabs and memory</h2><div class="diagnostics-row"><button id="live-tabs" data-control="live-tabs" data-command="live-tabs">Tabs kept loaded: 3 of 3</button></div><p class="settings-note">Up to 20 tabs can be open. Fewer loaded tabs use less memory; other tabs are suspended and reload when selected. When the console runs low on memory, PS4Search temporarily keeps only the current tab loaded.</p>
@@ -4895,7 +4972,7 @@ index bea3dce..4cefcd4 100644
      <button data-control="site-close" data-command="page">Close</button>
    </section>
    <section id="diagnostic-panel" hidden="hidden" aria-label="Diagnostics">
-@@ -94,9 +110,10 @@
+@@ -94,9 +111,10 @@
        <h2 id="keyboard-title">Address / search</h2>
        <textarea id="keyboard-draft" class="keyboard-input" rows="2" maxlength="512" spellcheck="false" autocomplete="off" aria-label="Text to edit"></textarea>
        <input id="keyboard-password" class="keyboard-input" type="password" maxlength="512" autocomplete="off" aria-label="Password to edit" hidden="hidden"/>
@@ -6520,6 +6597,30 @@ index b6c49fa..67c9ff4 100644
     unsigned index=0,total=0;for(auto& tab:scene_.tabs)if(*tab){if(!strcmp(tab,*desiredTab_?desiredTab_:scene_.active))index=total;++total;}
     if(total){const unsigned next=(index+((pressed&512)?total-1:1))%total;activate(10+int(next));}mask|=512|1024;
    }
+diff --git a/src/ps4/native_keyboard.cpp b/src/ps4/native_keyboard.cpp
+index dc35e2c..2e1a4da 100644
+--- a/src/ps4/native_keyboard.cpp
++++ b/src/ps4/native_keyboard.cpp
+@@ -30,7 +30,9 @@ bool NativeKeyboard::prepare(void* opaque,int32_t* user) {
+     }
+     const int32_t result=self.commonInit_();
+     log("Native IME: genuine CommonDialog initialization rc=0x%x",result);
+-    if(result!=0) return false; // No guessed already-initialized success code.
++    // PS4Search: 0x80B80002 is ALREADY_SYSTEM_INITIALIZED (another library initialized the
++    // common dialog system first), which leaves the dialogs usable.
++    if(result!=0&&static_cast<uint32_t>(result)!=UINT32_C(0x80B80002)) return false;
+     self.ready_=true;
+   }
+   if(!self.paramGetInt_) {
+@@ -49,7 +51,7 @@ bool NativeKeyboard::prepare(void* opaque,int32_t* user) {
+ int32_t NativeKeyboard::init(void* opaque,int32_t user,char16_t* text,uint32_t limit) {
+   auto& self=*static_cast<NativeKeyboard*>(opaque);
+   self.setting_={};auto& param=self.setting_;
+-  static constexpr char16_t addressTitle[]=u"OrbisFox address",textTitle[]=u"OrbisFox page text";
++  static constexpr char16_t addressTitle[]=u"PS4Search address or search",textTitle[]=u"PS4Search text";
+   const char16_t* title=self.addressMode_?addressTitle:textTitle;
+   param.userId=static_cast<uint32_t>(user);param.type=self.addressMode_?ORBIS_TYPE_TYPE_URL:ORBIS_TYPE_DEFAULT;
+   param.maxTextLength=limit;param.enterLabel=ORBIS_BUTTON_LABEL_GO;
 diff --git a/tests/browser_shell_host_test.js b/tests/browser_shell_host_test.js
 index 0ca815f..ff84275 100644
 --- a/tests/browser_shell_host_test.js
@@ -6625,7 +6726,7 @@ index 0ca815f..ff84275 100644
    assert(!loadsOf(keptHome).includes('https://start.example/'));
    // Lock state: Gecko secure-UI flags first, verified TLS evidence as fallback, unknown otherwise.
 diff --git a/tests/browser_shell_test.js b/tests/browser_shell_test.js
-index b4274eb..7b025cb 100644
+index b4274eb..13078b2 100644
 --- a/tests/browser_shell_test.js
 +++ b/tests/browser_shell_test.js
 @@ -30,7 +30,7 @@ for(let cycle=0;cycle<32;cycle++) {
@@ -6642,7 +6743,7 @@ index b4274eb..7b025cb 100644
  assert.deepEqual([extended.snapshot().homePage,extended.snapshot().restoreSession,extended.snapshot().globalPrivacyControl],['',false,false]);
  extended.update({homePage:'https://start.example/',restoreSession:true,globalPrivacyControl:true,searchEngine:'wikipedia'});
 -assert.deepEqual(JSON.parse(JSON.stringify(new model.Settings(stored).snapshot())),{searchEngine:'wikipedia',cursorSpeed:1,defaultZoom:100,colorScheme:'system',homePage:'https://start.example/',restoreSession:true,globalPrivacyControl:true,reducedMotion:false});
-+assert.deepEqual(JSON.parse(JSON.stringify(new model.Settings(stored).snapshot())),{searchEngine:'wikipedia',cursorSpeed:1,defaultZoom:100,colorScheme:'system',homePage:'https://start.example/',restoreSession:true,globalPrivacyControl:true,reducedMotion:false,liveTabs:3,userAgent:'default',autoUpdate:'download',contentBlocking:true});
++assert.deepEqual(JSON.parse(JSON.stringify(new model.Settings(stored).snapshot())),{searchEngine:'wikipedia',cursorSpeed:1,defaultZoom:100,colorScheme:'system',homePage:'https://start.example/',restoreSession:true,globalPrivacyControl:true,reducedMotion:false,liveTabs:3,userAgent:'default',autoUpdate:'download',contentBlocking:true,keyboard:'system'});
  for(const changes of [{homePage:'javascript:alert(1)'},{homePage:'https://user:pw@x.example/'},{homePage:'example.com'},{homePage:'https://'+'a'.repeat(1100)+'.example/'},{restoreSession:1},{globalPrivacyControl:'yes'}])
    assert.throws(()=>extended.update(changes),JSON.stringify(changes));
  assert.equal(extended.snapshot().homePage,'https://start.example/');
@@ -6724,6 +6825,19 @@ index 3b71ee5..948feb4 100644
              self.assertFalse(report['installed'] or report['launched'] or report['capture']['new_reader'])
              with patch.object(DEPLOY, 'candidate') as candidate, \
                      patch('sys.argv', ['deploy', '--host', 'console.example.test', '--sdk', 'homebrew', '--capture']), \
+diff --git a/tests/gecko_app_test.py b/tests/gecko_app_test.py
+index 14201d9..1987573 100644
+--- a/tests/gecko_app_test.py
++++ b/tests/gecko_app_test.py
+@@ -507,7 +507,7 @@ class GeckoAppTests(unittest.TestCase):
+         self.assertIn('sizeof(OrbisImeDialogSetting)==96', source)
+         self.assertIn('ORBIS_SYSMODULE_IME_DIALOG', source)
+         self.assertIn('ORBIS_SYSMODULE_INTERNAL_COMMON_DIALOG', source)
+-        self.assertIn('if(result!=0) return false', source)
++        self.assertIn('if(result!=0&&static_cast<uint32_t>(result)!=UINT32_C(0x80B80002)) return false', source)
+         main = (ROOT / 'gecko/orbisfox/native/main.cpp').read_text()
+         self.assertIn('state.keyboard.session.active() || state.keyboardInputQuarantine', main)
+         self.assertIn('input.buttons == 0', main)
 diff --git a/tests/mesa_package_test.py b/tests/mesa_package_test.py
 index f7837e6..9a1bccb 100644
 --- a/tests/mesa_package_test.py
