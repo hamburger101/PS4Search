@@ -44,8 +44,9 @@ code=$?
 set -e
 tail -25 "$LOG"
 echo "build exit $code"
+mkdir -p "$SRC/dist"
+cp -f "$LOG" "$SRC/dist/build.log" || true
 if [ "$code" = 0 ]; then
-  mkdir -p "$SRC/dist"
   cp -f dist/PS4Search.pkg dist/PS4Search.pkg.sha256 "$SRC/dist/"
   echo "==> Copied PS4Search.pkg to $SRC/dist"
 fi

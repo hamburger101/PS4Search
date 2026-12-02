@@ -7,11 +7,17 @@
 #
 # Needs: the GitHub CLI logged in (gh auth login), keys\update-private.pem
 # (from: node tools/update-signing.js keygen), and WSL as for build-windows.ps1.
+#
+# After a successful build the Ubuntu build environment is removed again
+# (about 34 GB back), so each release builds from scratch (roughly 1-1.5
+# hours, unattended). Pass -KeepBuildTools to keep it for quick follow-up
+# releases (a few minutes each); remove it later with: wsl --unregister Ubuntu-24.04
 param(
   [string]$Notes = "",
   [string]$Repo = "hamburger101/PS4Search",
   [int]$Jobs = 8,
-  [switch]$SkipBuild    # publish the PKG already in dist\ (it must have been built with this repo's update URL)
+  [switch]$SkipBuild,   # publish the PKG already in dist\ (it must have been built with this repo's update URL)
+  [switch]$KeepBuildTools
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -32,7 +38,8 @@ if (git status --porcelain --untracked-files=no) { Write-Error "Commit your chan
 
 if (-not $SkipBuild) {
   $env:PS4SEARCH_UPDATE_URL = "https://github.com/$Repo/releases/latest/download/update.json"
-  & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build-windows.ps1") -Jobs $Jobs
+  $buildArgs = @("-Jobs", $Jobs); if (-not $KeepBuildTools) { $buildArgs += "-RemoveBuildTools" }
+  & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "build-windows.ps1") @buildArgs
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

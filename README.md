@@ -44,20 +44,21 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 
 The engine is compiled from source, which needs Linux. On Windows, use **WSL2**.
 
-**Disk and time:** the first build needs about **30 GB** inside WSL for sources, toolchains
-and compiler output (budget 45 GB to be safe). With 8 jobs the engine compile takes about
-40 minutes, plus downloads and the packaging tests. Later builds reuse the compiled
-engine and take minutes. `--clean-objects` frees about 14 GB, but the next build then
-recompiles. The finished `PS4Search.pkg` is about 280 MB.
+**Disk and time:** a build needs about **34 GB** on C: while it runs, for the Ubuntu
+build environment with its sources, toolchains and compiler output (budget 45 GB to be safe).
+That space is temporary: `-RemoveBuildTools` (the default for releases) deletes the whole
+build environment afterwards. A build from scratch takes roughly 1–1.5 hours, mostly
+unattended; with the environment kept, rebuilds take minutes. The finished
+`PS4Search.pkg` is about 280 MB.
 
-1. Install WSL2 Ubuntu (PowerShell as Administrator):
+1. Turn on WSL2 once (PowerShell as Administrator):
    ```powershell
-   wsl --install -d Ubuntu-24.04
+   wsl --install --no-distribution
    ```
    Then **restart Windows properly** (Start › Power › Restart). WSL runs inside Windows; your
    PC does not boot into Linux. If `wsl` still reports that the Virtual Machine Platform
    is missing, the restart didn't finish cleanly. Run `shutdown /r /t 0` and try again.
-   Open Ubuntu once and create your Linux user.
+   The build script creates the Ubuntu build environment itself.
 2. Optional, for 8 jobs: give WSL more memory. Create `%UserProfile%\.wslconfig` with:
    ```ini
    [wsl2]
@@ -68,11 +69,13 @@ recompiles. The finished `PS4Search.pkg` is about 280 MB.
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
    ```
-   This installs the Linux build tools on first run (it asks for your Linux `sudo` password).
-   It then copies this folder into `~/PS4Search` inside WSL, builds there, and puts
-   `dist\PS4Search.pkg` (title ID `PSSR00001`) and its `.sha256` back in this folder. It keeps
-   the PC awake while building. Use `-Jobs 4` if you have less than 24 GB for WSL. The full log
-   is `~/ps4search-build.log` in WSL.
+   If the Ubuntu build environment is missing, it creates it (a `ps4search` build user with
+   passwordless `sudo`) and installs the Linux build tools. It then copies this folder into
+   `~/PS4Search` inside WSL, builds there, and puts `dist\PS4Search.pkg` (title ID
+   `PSSR00001`), its `.sha256` and `distuild.log` back in this folder. It keeps the PC awake
+   while building. Use `-Jobs 4` if you have less than 24 GB for WSL. Add `-RemoveBuildTools`
+   to delete the build environment after a successful build (failed builds keep it, so a retry
+   is quick).
 
    Working in Linux directly instead? Run `bash scripts/setup-wsl-prereqs.sh` once, then
    `JOBS=8 bash scripts/build.sh` from a copy in your Linux home. `/mnt/c` is very slow.
@@ -158,7 +161,9 @@ From Windows, with the GitHub CLI logged in (`gh auth login`), it takes one comm
    powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1 -Notes "What changed"
    ```
    It builds the PKG with the update URL built in and signs `update.json`. It then pushes and
-   creates release `v<VERSION>` with both files, marked latest.
+   creates release `v<VERSION>` with both files, marked latest. After the build it removes the
+   Ubuntu build environment to give the disk space back; add `-KeepBuildTools` if you plan
+   several releases in a row (each one then takes minutes instead of over an hour).
 
 To do the same by hand (or from Linux):
 
