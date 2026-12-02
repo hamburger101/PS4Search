@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: MIT
+# Build dist/PS4Search.pkg on a GitHub-hosted Linux runner, so no local
+# Linux/WSL environment is needed. The update *signing* key never comes here:
+# scripts/release-windows.ps1 starts this workflow, downloads the PKG,
+# signs update.json on the PC and publishes the release.
+name: Build PKG
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-pkg
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      PS4SEARCH_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/update.json
+      JOBS: "4"
+    steps:
+      - name: Free disk space
+        # The build needs ~35 GB; the runner image ships with large SDKs this
+        # build never uses.
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell \
+            /usr/share/swift /usr/local/julia* /opt/microsoft /opt/google /usr/lib/jvm || true
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          sudo apt-get clean
+          df -h / /mnt || true
+          # 16 GB of RAM is tight for linking the engine: add swap on the
+          # runner's scratch disk (falls back to the root disk).
+          swapdir=/mnt; [ "$(df --output=avail -BG /mnt 2>/dev/null | tail -1 | tr -dc 0-9)" -ge 14 ] 2>/dev/null || swapdir=/
+          sudo fallocate -l 10G "$swapdir/ps4search.swap" && sudo chmod 600 "$swapdir/ps4search.swap" \
+            && sudo mkswap "$swapdir/ps4search.swap" >/dev/null && sudo swapon "$swapdir/ps4search.swap" || true
+          free -h
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      # PS4Search's tests need Node 22's WebCrypto (the image's default Node
+      # comes first on PATH, ahead of the apt one setup-wsl-prereqs.sh adds).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install build prerequisites
+        run: bash scripts/setup-wsl-prereqs.sh
+
+      - name: Build, test and verify the PKG
+        run: |
+          [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
+          bash scripts/build.sh 2>&1 | tee build.log
+          exit "${PIPESTATUS[0]}"
+
+      - name: Disk use after the build
+        if: always()
+        run: df -h /
+
+      - name: Upload PKG
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS4Search-pkg
+          path: |
+            dist/PS4Search.pkg
+            dist/PS4Search.pkg.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 14
