@@ -6741,10 +6741,10 @@ index 0000000..592284e
 +if (typeof module !== "undefined") module.exports = PS4SearchTabs;
 diff --git a/gecko/orbisfox/fixtures/ps4search-update.js b/gecko/orbisfox/fixtures/ps4search-update.js
 new file mode 100644
-index 0000000..6722fb8
+index 0000000..6b4f6a1
 --- /dev/null
 +++ b/gecko/orbisfox/fixtures/ps4search-update.js
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,263 @@
 +/* SPDX-License-Identifier: MIT
 + * PS4Search auto-update.
 + *
@@ -6943,7 +6943,8 @@ index 0000000..6722fb8
 +        const part = folder(); part.append(name + ".part");
 +        if (part.exists() && (part.isSymlink() || !part.isFile() || part.fileSize > expectedSize)) part.remove(false);
 +        const download = Cc["@mozilla.org/network/incremental-download;1"].createInstance(Ci.nsIIncrementalDownload);
-+        download.init(uri, part, 1024 * 1024, 0);
++        // Gecko: init(uri, destination, chunkSize, intervalInSeconds, extraHeaders).
++        download.init(uri, part, 1024 * 1024, 0, "");
 +        download.start({
 +          onStartRequest() {},
 +          onProgress(_request, progress, max) { try { onProgress(Number(progress), Number(max)); } catch (error) { download.cancel(0x804b0002); reject(error); } },

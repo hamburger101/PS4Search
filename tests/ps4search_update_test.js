@@ -138,6 +138,29 @@ test("off mode never checks automatically", () => {
   assert.equal(updater.due(true), false);
 });
 
+test("gecko download adapter calls nsIIncrementalDownload with Gecko's full argument list", async () => {
+  // XPConnect rejects calls with missing arguments ("not enough arguments
+  // [nsIIncrementalDownload.init]"), so the double does the same.
+  const calls = [];
+  const file = path => ({path, leaf: "", append(name) { this.path += "/" + name; }, exists: () => path === "/data/pkg", isSymlink: () => false,
+    isDirectory: () => true, isFile: () => true, fileSize: 0, create() {}, remove() {}, initWithPath(p) { this.path = p; }});
+  const Cc = {"@mozilla.org/file/local;1": {createInstance: () => file("")},
+    "@mozilla.org/network/incremental-download;1": {createInstance: () => ({
+      init(...args) { if (args.length < 5) throw new Error("not enough arguments [nsIIncrementalDownload.init]"); calls.push(["init", args]); },
+      start(observer) { calls.push(["start"]); observer.onProgress(null, 10, 20); observer.onStopRequest(null, 0); }, cancel() {}})}};
+  const Ci = {nsIFile: {DIRECTORY_TYPE: 1}, nsIIncrementalDownload: "dl"};
+  globalThis.ChromeUtils = {generateQI: () => () => {}};
+  const io = Update.geckoIO({Cc, Ci, io: {newURI: spec => ({spec, scheme: spec.split(":")[0]})}, ssm: {}, log() {}});
+  const progress = [];
+  const result = await io.download("https://updates.example/PS4Search.pkg", "PS4Search-0.3.3.pkg", 20, (got, max) => progress.push([got, max]));
+  assert.equal(result.path, "/data/pkg/PS4Search-0.3.3.pkg.part");
+  const [, args] = calls.find(call => call[0] === "init");
+  assert.equal(args.length, 5); assert.equal(args[2], 1024 * 1024); assert.equal(args[3], 0); assert.equal(args[4], "", "no extra headers");
+  assert.deepEqual(progress, [[10, 20]]);
+  await assert.rejects(io.download("http://updates.example/x.pkg", "x.pkg", 1, () => {}), /HTTPS/);
+  delete globalThis.ChromeUtils;
+});
+
 (async () => {
   for (const [name, body] of tests) { await body(); ++passed; console.log("ok - " + name); }
   console.log(passed + " PS4Search update tests passed");
