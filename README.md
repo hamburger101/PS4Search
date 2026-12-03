@@ -51,7 +51,11 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
   toolbar shows the overall percentage, speed and a progress bar (its tooltip adds the time left),
   then Done or Failed until you open Downloads; it opens Library › Downloads, which lists speed and
   time left per file and can cancel a download or delete a saved file. Up to three downloads run
-  at once.
+  at once. Big downloads survive a dropped connection (0.3.5): a failed or cut-short transfer, or
+  one that receives nothing for a minute, is retried after a short pause and continues where the
+  file ends (HTTP Range, checked against the file's ETag or date so two versions are never mixed).
+  A file only counts as finished when it has the size the website announced. After six tries in a
+  row that receive nothing, the download fails with the last error.
 - **Searches that get past Google's robot check**: Google runs a heavy script before it shows
   results, which this interpreter-only engine cannot finish, so Google keeps showing "I'm not a
   robot". When that happens, PS4Search runs the same search on DuckDuckGo's lightweight

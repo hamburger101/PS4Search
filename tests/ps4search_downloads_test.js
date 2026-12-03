@@ -185,42 +185,141 @@ test("downloads: speed is measured over the last few seconds and gives the time 
   assert.equal(Downloads.rate([[0, 0]], 2000, 500, 0).left, -1, "unknown size: no time left");
 });
 
-test("downloads: the Gecko adapter saves with the native downloader and reads progress from the file", async () => {
-  const calls = [], files = new Map();
+// A fake Gecko for the download adapter: files, one repeating timer, a clock,
+// and one fake HTTP channel per attempt.
+function fakeGecko() {
+  const files = new Map(), channels = [];
+  const state = {now: 0, tick: null, observer: null, timerCancelled: false};
   const file = path => ({path, initWithPath(p) { this.path = p; }, clone() { return file(this.path); }, exists: () => files.has(path),
     get fileSize() { return files.get(path) || 0; }, isFile: () => true, isSymlink: () => false, isDirectory: () => true, create() {}, remove() {}});
-  let timerCallback = null, observer = null, channel = null;
   const Cc = {
     "@mozilla.org/file/local;1": {createInstance: () => file("")},
-    "@mozilla.org/timer;1": {createInstance: () => ({initWithCallback(fn, delay, type) { calls.push(["timer", delay, type]); timerCallback = fn; }, cancel() { calls.push(["timer-cancel"]); }})},
-    "@mozilla.org/network/downloader;1": {createInstance: () => ({init(...args) { if (args.length !== 2) throw Error("not enough arguments [nsIDownloader.init]"); observer = args[0]; calls.push(["init", args[1].path]); }})},
+    "@mozilla.org/timer;1": {createInstance: () => ({initWithCallback(fn, delay) { state.delay = delay; state.tick = fn; }, cancel() { state.timerCancelled = true; }})},
+    "@mozilla.org/network/downloader;1": {createInstance: () => ({init(...args) {
+      if (args.length !== 2) throw Error("not enough arguments [nsIDownloader.init]"); state.observer = args[0]; state.target = args[1].path; }})},
     "@mozilla.org/referrer-info;1": {createInstance: () => ({init() {}})}};
   const Ci = {nsIFile: {DIRECTORY_TYPE: 1}, nsILoadInfo: {SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1}, nsIContentPolicy: {TYPE_OTHER: 1},
     nsIRequest: {LOAD_BYPASS_CACHE: 1, INHIBIT_CACHING: 2}, nsIHttpChannel: "http", nsITimer: {TYPE_REPEATING_SLACK: 1}, nsIReferrerInfo: {STRICT_ORIGIN_WHEN_CROSS_ORIGIN: 1}};
+  const io = {newURI: spec => ({spec, scheme: spec.split(":")[0]}), newChannelFromURI: () => {
+    const channel = {loadFlags: 0, sent: {}, headers: {}, cancelled: [], opened: false,
+      get responseStatus() { if (!this.status) throw Error("NS_ERROR_NOT_AVAILABLE"); return this.status; },
+      get contentLength() { return this.length ?? -1; },
+      getResponseHeader(name) { if (!(name in this.headers)) throw Error("NS_ERROR_NOT_AVAILABLE"); return this.headers[name]; },
+      setRequestHeader(name, value) { this.sent[name] = value; },
+      QueryInterface() { return channel; }, asyncOpen() { channel.opened = true; }, cancel(code) { channel.cancelled.push(code); }};
+    channels.push(channel); return channel; }};
+  // The server answers the latest attempt; `finish` ends it like nsDownloader does.
+  const answer = (status, length, headers = {}) => Object.assign(channels.at(-1), {status, length, headers});
+  const finish = (status = 0) => state.observer.onDownloadComplete(null, channels.at(-1), status);
+  const wait = ms => { state.now += ms; state.tick(); };
+  return {files, channels, state, Cc, Ci, io, answer, finish, wait};
+}
+
+test("downloads: the Gecko adapter saves with the native downloader and reads progress from the file", async () => {
   globalThis.ChromeUtils = {generateQI: () => () => {}};
-  const io = {newURI: spec => ({spec, scheme: spec.split(":")[0]}), newChannelFromURI: () => (channel = {loadFlags: 0, contentLength: 3000, responseStatus: 200,
-    QueryInterface() { return channel; }, asyncOpen(listener) { calls.push(["open", listener === downloader()]); }, cancel(code) { calls.push(["cancel", code]); }})};
-  const downloader = () => null;
-  const gecko = Downloads.geckoIO({Cc, Ci, io, ssm: {getSystemPrincipal: () => "system"}});
-  const progress = [];
-  const job = gecko.fetchToFile({url: "https://cdn.example/game.pkg", path: "/data/pkg/game.pkg.part", onProgress: (got, total) => progress.push([got, total])});
-  assert.deepEqual(calls.slice(0, 1), [["init", "/data/pkg/game.pkg.part"]], "the native downloader owns the file");
-  assert(calls.some(call => call[0] === "timer" && call[1] === 500), "progress is polled twice a second, not per network chunk");
-  files.set("/data/pkg/game.pkg.part", 1000); timerCallback(); timerCallback();
+  const g = fakeGecko(), gecko = Downloads.geckoIO({Cc: g.Cc, Ci: g.Ci, io: g.io, ssm: {getSystemPrincipal: () => "system"}, now: () => g.state.now});
+  const progress = [], part = "/data/pkg/game.pkg.part";
+  const job = gecko.fetchToFile({url: "https://cdn.example/game.pkg", path: part, onProgress: (got, total) => progress.push([got, total])});
+  assert.equal(g.state.target, part, "the native downloader owns the file");
+  assert.equal(g.state.delay, 500, "progress is polled twice a second, not per network chunk");
+  assert.equal(g.channels[0].sent["Accept-Encoding"], "identity", "sizes are bytes on disk");
+  assert.equal(g.channels[0].sent.Range, undefined, "a new download asks for the whole file");
+  g.answer(200, 3000); g.files.set(part, 1000); g.wait(500); g.wait(500);
   assert.deepEqual(progress, [[1000, 3000]], "unchanged sizes are not reported again");
-  files.set("/data/pkg/game.pkg.part", 3000);
-  observer.onDownloadComplete(null, channel, 0);
+  g.files.set(part, 3000); g.finish(0);
   assert.equal(await job.promise, 3000); assert.deepEqual(progress.at(-1), [3000, 3000]);
-  // HTTP errors are failures even though the native downloader saved the error page.
-  const failed = gecko.fetchToFile({url: "https://cdn.example/missing.pkg", path: "/data/pkg/missing.pkg.part", onProgress() {}});
-  channel.responseStatus = 404; observer.onDownloadComplete(null, channel, 0);
-  await assert.rejects(failed.promise, /HTTP 404/);
+  assert(g.state.timerCancelled);
+  // HTTP errors fail at once; the native downloader leaves the file alone.
+  const missing = fakeGecko(), io404 = Downloads.geckoIO({Cc: missing.Cc, Ci: missing.Ci, io: missing.io, ssm: {getSystemPrincipal() {}}, now: () => 0});
+  const failed = io404.fetchToFile({url: "https://cdn.example/missing.pkg", path: "/data/pkg/missing.pkg.part", onProgress() {}});
+  missing.answer(404, 20); missing.finish(0);
+  await assert.rejects(failed.promise, /^Error: The website returned HTTP 404$/);
+  assert.equal(missing.channels.length, 1, "no retry for a missing file");
   // A failing progress check (storage full) cancels the transfer.
-  const full = gecko.fetchToFile({url: "https://cdn.example/big.pkg", path: "/data/pkg/big.pkg.part", onProgress() { throw Error("The PS4 storage is almost full"); }});
-  channel.responseStatus = 200; files.set("/data/pkg/big.pkg.part", 10); timerCallback();
-  assert.deepEqual(calls.at(-1), ["cancel", 0x804b0002]);
-  observer.onDownloadComplete(null, channel, 0x804b0002);
-  await assert.rejects(full.promise, /almost full/);
+  const full = fakeGecko(), ioFull = Downloads.geckoIO({Cc: full.Cc, Ci: full.Ci, io: full.io, ssm: {getSystemPrincipal() {}}, now: () => full.state.now});
+  const stopped = ioFull.fetchToFile({url: "https://cdn.example/big.pkg", path: "/data/pkg/big.pkg.part", onProgress() { throw Error("The PS4 storage is almost full"); }});
+  full.answer(200, 5000); full.files.set("/data/pkg/big.pkg.part", 10); full.wait(500);
+  assert.deepEqual(full.channels[0].cancelled, [0x804b0002]);
+  full.finish(0x804b0002);
+  await assert.rejects(stopped.promise, /almost full/);
+  assert.equal(full.channels.length, 1);
+  delete globalThis.ChromeUtils;
+});
+
+test("downloads: a dropped, cut-short or stalled big download resumes where the file ends", async () => {
+  globalThis.ChromeUtils = {generateQI: () => () => {}};
+  const g = fakeGecko(), gecko = Downloads.geckoIO({Cc: g.Cc, Ci: g.Ci, io: g.io, ssm: {getSystemPrincipal() {}}, now: () => g.state.now});
+  const part = "/data/pkg/huge.pkg.part", progress = [];
+  const job = gecko.fetchToFile({url: "https://cdn.example/huge.pkg", path: part, onProgress: (got, total) => progress.push([got, total])});
+  let settled = false; job.promise.then(() => { settled = true; }, () => { settled = true; });
+  g.answer(200, 9000, {ETag: "\"v1\"", "Accept-Ranges": "bytes"}); g.files.set(part, 2000); g.wait(500);
+  // The connection resets: nothing is lost, and the next try waits a moment.
+  g.finish(0x804b0014);
+  assert.equal(g.channels.length, 1, "no instant reconnect loop");
+  g.wait(1500); assert.equal(g.channels.length, 1);
+  g.wait(500); assert.equal(g.channels.length, 2, "retried after two seconds");
+  assert.equal(g.channels[1].sent.Range, "bytes=2000-");
+  assert.equal(g.channels[1].sent["If-Range"], "\"v1\"", "only the same file is continued");
+  // The server continues the file, then closes the connection early but cleanly.
+  g.answer(206, 7000, {"Content-Range": "bytes 2000-8999/9000"}); g.files.set(part, 5000); g.wait(500);
+  assert.deepEqual(progress.at(-1), [5000, 9000], "the whole size, not the size of the rest");
+  g.finish(0);
+  await Promise.resolve(); assert(!settled, "a cut-short file is not a finished download");
+  g.wait(2000); assert.equal(g.channels.length, 3); assert.equal(g.channels[2].sent.Range, "bytes=5000-");
+  // No data for a minute: the stalled connection is dropped and resumed.
+  g.answer(206, 4000, {"Content-Range": "bytes 5000-8999/9000"});
+  g.wait(500); g.wait(30000); assert.deepEqual(g.channels[2].cancelled, []);
+  g.wait(30000); assert.deepEqual(g.channels[2].cancelled, [0x804b000e]);
+  g.finish(0x804b000e); g.wait(5000);
+  assert.equal(g.channels.length, 4); assert.equal(g.channels[3].sent.Range, "bytes=5000-");
+  g.answer(206, 4000, {"Content-Range": "bytes 5000-8999/9000"}); g.files.set(part, 9000); g.finish(0);
+  assert.equal(await job.promise, 9000);
+  assert.deepEqual(progress.at(-1), [9000, 9000]);
+  delete globalThis.ChromeUtils;
+});
+
+test("downloads: resume gives up honestly and never mixes two versions of a file", async () => {
+  globalThis.ChromeUtils = {generateQI: () => () => {}};
+  const make = () => { const g = fakeGecko(); g.gecko = Downloads.geckoIO({Cc: g.Cc, Ci: g.Ci, io: g.io, ssm: {getSystemPrincipal() {}}, now: () => g.state.now}); return g; };
+  // Six tries in a row that receive nothing: the download fails with the real error.
+  const dead = make();
+  const lost = dead.gecko.fetchToFile({url: "https://cdn.example/a.pkg", path: "/data/pkg/a.pkg.part", onProgress() {}});
+  for (let i = 0; i < 6; ++i) { dead.finish(0x804b001e); dead.wait(30000); }
+  await assert.rejects(lost.promise, /^Error: Download failed \(0x804b001e\) after 6 tries$/);
+  assert.equal(dead.channels.length, 6);
+  // Certificate errors are not retried.
+  const cert = make();
+  const bad = cert.gecko.fetchToFile({url: "https://cdn.example/b.pkg", path: "/data/pkg/b.pkg.part", onProgress() {}});
+  cert.finish(0x805a1ff3);
+  await assert.rejects(bad.promise, /^Error: Download failed \(0x805a1ff3\)$/);
+  // Cancelling while waiting to retry ends the download at once.
+  const waiting = make();
+  const pending = waiting.gecko.fetchToFile({url: "https://cdn.example/c.pkg", path: "/data/pkg/c.pkg.part", onProgress() {}});
+  waiting.answer(200, 100); waiting.files.set("/data/pkg/c.pkg.part", 50); waiting.finish(0x804b0014);
+  pending.cancel();
+  await assert.rejects(pending.promise, /Cancelled/);
+  waiting.wait(5000); assert.equal(waiting.channels.length, 1, "no new attempt after cancel");
+  // A continuation of a different file is dropped and the file starts over.
+  const swapped = make(), part = "/data/pkg/d.pkg.part";
+  const job = swapped.gecko.fetchToFile({url: "https://cdn.example/d.pkg", path: part, onProgress() {}});
+  swapped.answer(200, 1000); swapped.files.set(part, 400); swapped.finish(0x804b0014); swapped.wait(2000);
+  assert.equal(swapped.channels[1].sent.Range, "bytes=400-");
+  assert.equal(swapped.channels[1].sent["If-Range"], undefined, "no validator was given");
+  swapped.answer(206, 800, {"Content-Range": "bytes 400-1199/1200"}); swapped.wait(500);
+  assert.deepEqual(swapped.channels[1].cancelled, [0x8000ffff], "the other file is refused before it is written");
+  swapped.finish(0x8000ffff); swapped.wait(5000); // no data that try: a longer pause
+  assert.equal(swapped.channels[2].sent.Range, undefined, "starts over");
+  swapped.answer(200, 1200); swapped.files.set(part, 1200); swapped.finish(0);
+  assert.equal(await job.promise, 1200);
+  // The native downloader refusing a wrong Content-Range start also starts over.
+  const shifted = make(), shiftedPart = "/data/pkg/e.pkg.part";
+  const shiftedJob = shifted.gecko.fetchToFile({url: "https://cdn.example/e.pkg", path: shiftedPart, onProgress() {}});
+  shifted.answer(200, 1000, {"Last-Modified": "Tue, 01 Dec 2026 10:00:00 GMT"}); shifted.files.set(shiftedPart, 300); shifted.finish(0x804b0047); shifted.wait(2000);
+  assert.equal(shifted.channels[1].sent["If-Range"], "Tue, 01 Dec 2026 10:00:00 GMT");
+  shifted.finish(0x8000ffff); shifted.wait(5000);
+  assert.equal(shifted.channels[2].sent.Range, undefined);
+  shifted.answer(200, 1000); shifted.files.set(shiftedPart, 1000); shifted.finish(0);
+  assert.equal(await shiftedJob.promise, 1000);
   delete globalThis.ChromeUtils;
 });
 

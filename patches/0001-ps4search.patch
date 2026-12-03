@@ -5645,10 +5645,10 @@ index 0000000..0b545e1
 +})();
 diff --git a/gecko/orbisfox/fixtures/ps4search-downloads.js b/gecko/orbisfox/fixtures/ps4search-downloads.js
 new file mode 100644
-index 0000000..0adbc0c
+index 0000000..67a1b0e
 --- /dev/null
 +++ b/gecko/orbisfox/fixtures/ps4search-downloads.js
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,367 @@
 +/* PS4Search downloads.
 + *
 + * The shell has no Firefox download manager or file dialog. A top-level page
@@ -5848,9 +5848,35 @@ index 0000000..0adbc0c
 +    return () => { for (const topic of topics) try { service.removeObserver(observer, topic); } catch (_) {} };
 +  }
 +
-+  function geckoIO({Cc, Ci, io, ssm}) {
++  // Download retries: a failed attempt that received no data uses up one of
++  // RETRIES; one that did resets the count. A minute without data is a stall.
++  const RETRIES = 6, MAX_ATTEMPTS = 60, RETRY_DELAYS_MS = Object.freeze([2000, 5000, 10000, 20000, 30000]), STALL_MS = 60000;
++  const NETWORK_ERRORS = 0x804b0000, NET_TIMEOUT = 0x804b000e, WRONG_PART = 0x8000ffff; // network module; NS_ERROR_NET_TIMEOUT; the downloader's NS_ERROR_UNEXPECTED
++  function geckoIO({Cc, Ci, io, ssm, now = () => Date.now()}) {
 +    const nsFile = path => { const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile); file.initWithPath(path); return file; };
 +    const checked = path => { if (!owned(path)) throw Error("Not a PS4Search download path"); return nsFile(path); };
++    // One HTTP request for the file; every attempt is a new channel.
++    function openChannel({url, referrer = "", resume = null}) {
++      const uri = io.newURI(url);
++      if (uri.scheme !== "https" && uri.scheme !== "http") throw Error("Only web files can be downloaded");
++      const channel = io.newChannelFromURI(uri, null, ssm.getSystemPrincipal(), null,
++        Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL, Ci.nsIContentPolicy.TYPE_OTHER);
++      channel.loadFlags |= Ci.nsIRequest.LOAD_BYPASS_CACHE | Ci.nsIRequest.INHIBIT_CACHING;
++      const http = channel.QueryInterface(Ci.nsIHttpChannel);
++      if (referrer) try {
++        const info = Cc["@mozilla.org/referrer-info;1"].createInstance(Ci.nsIReferrerInfo);
++        info.init(Ci.nsIReferrerInfo.STRICT_ORIGIN_WHEN_CROSS_ORIGIN, true, io.newURI(referrer));
++        http.referrerInfo = info;
++      } catch (_) {}
++      // Byte counts must be bytes on disk, so ask for the file as stored.
++      try { http.setRequestHeader("Accept-Encoding", "identity", false); } catch (_) {}
++      if (resume) {
++        http.setRequestHeader("Range", "bytes=" + resume.from + "-", false);
++        // If the file changed on the server, the answer is the whole new file.
++        if (resume.validator) http.setRequestHeader("If-Range", resume.validator, false);
++      }
++      return channel;
++    }
 +    return {
 +      ensureDir(dir) {
 +        if (dir !== DOWNLOAD_DIR && dir !== PKG_DIR) throw Error("Unknown download folder");
@@ -5868,49 +5894,120 @@ index 0000000..0adbc0c
 +        if (target.exists()) throw Error("A file with this name already exists");
 +        file.moveTo(null, target.leafName);
 +      },
++      // PS4Search 0.3.4: Gecko's native downloader writes the network data
++      // straight to the file, so no script runs per received chunk and the
++      // download is limited by the connection rather than by this
++      // interpreter-only engine. Progress is read from the file on disk
++      // twice a second.
++      // 0.3.5: big downloads survive a dropped or stalled connection. A
++      // failed attempt is retried after a pause and continues where the file
++      // ends (HTTP Range; the native downloader appends only when the answer
++      // starts exactly there). A finished attempt must have the size the
++      // website announced, so a connection that closed early is resumed
++      // rather than saved as a cut-short file.
 +      fetchToFile({url, referrer = "", path, onProgress}) {
-+        const target = checked(path), uri = io.newURI(url);
-+        if (uri.scheme !== "https" && uri.scheme !== "http") throw Error("Only web files can be downloaded");
-+        const channel = io.newChannelFromURI(uri, null, ssm.getSystemPrincipal(), null,
-+          Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL, Ci.nsIContentPolicy.TYPE_OTHER);
-+        channel.loadFlags |= Ci.nsIRequest.LOAD_BYPASS_CACHE | Ci.nsIRequest.INHIBIT_CACHING;
-+        if (referrer) try {
-+          const info = Cc["@mozilla.org/referrer-info;1"].createInstance(Ci.nsIReferrerInfo);
-+          info.init(Ci.nsIReferrerInfo.STRICT_ORIGIN_WHEN_CROSS_ORIGIN, true, io.newURI(referrer));
-+          channel.QueryInterface(Ci.nsIHttpChannel).referrerInfo = info;
-+        } catch (_) {}
-+        // PS4Search 0.3.4: Gecko's native downloader writes the network data
-+        // straight to the file, so no script runs per received chunk and the
-+        // download is limited by the connection rather than by this
-+        // interpreter-only engine. Progress is read from the file on disk
-+        // twice a second.
-+        const probe = target.clone();
-+        const total = () => { try { const value = Number(channel.contentLength); return value > 0 ? value : -1; } catch (_) { return -1; } };
++        const target = checked(path), probe = target.clone();
++        if (!/^https?:\/\//i.test(String(url))) throw Error("Only web files can be downloaded");
 +        const onDisk = () => { try { return probe.exists() ? Number(probe.fileSize) : 0; } catch (_) { return 0; } };
-+        let failure = null, finished = false, last = -1;
++        const header = (http, name) => { try { return String(http.getResponseHeader(name) || "").trim(); } catch (_) { return ""; } };
++        let channel = null, done = false, cancelled = false, failure = null, fresh = false, learned = false, mismatch = false;
++        let expected = -1, validator = "", encoded = false, last = -1, changed = now(), retryAt = 0, misses = 0, attempts = 0, startSize = 0;
++        // What a response says about the whole file.
++        const learn = http => {
++          let code = 0; try { code = Number(http.responseStatus); } catch (_) { return false; }
++          if (!code) return false;
++          const coding = header(http, "Content-Encoding");
++          if (code === 200) {
++            let length = -1; try { length = Number(http.contentLength); } catch (_) {}
++            expected = length > 0 ? length : -1;
++            const etag = header(http, "ETag");
++            validator = etag && !/^W\//.test(etag) ? etag : header(http, "Last-Modified");
++            encoded = !!coding && !/^identity$/i.test(coding);
++          } else if (code === 206) {
++            // A continuation of a different file (it changed on the website) is refused.
++            const whole = /\/\s*(\d+)\s*$/.exec(header(http, "Content-Range"));
++            if (whole && expected < 0) expected = Number(whole[1]);
++            else if (whole && Number(whole[1]) !== expected) mismatch = true;
++          }
++          return true;
++        };
 +        const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
++        let settle = null;
 +        const promise = new Promise((resolve, reject) => {
-+          const observer = {
-+            onDownloadComplete(_downloader, request, status) {
-+              finished = true; try { timer.cancel(); } catch (_) {}
-+              let code = 0; try { code = request.QueryInterface(Ci.nsIHttpChannel).responseStatus; } catch (_) {}
-+              const size = onDisk();
-+              if (failure) reject(failure);
-+              else if ((status >>> 0) !== 0) reject(Error((status >>> 0) === ABORTED ? "Cancelled" : "Download failed (0x" + (status >>> 0).toString(16) + ")"));
-+              else if (code && (code < 200 || code >= 300)) reject(Error("The website returned HTTP " + code));
-+              else { try { onProgress(size, total() > 0 ? total() : size); resolve(size); } catch (error) { reject(error); } }
-+            },
-+            QueryInterface: ChromeUtils.generateQI(["nsIDownloadObserver"])};
-+          const downloader = Cc["@mozilla.org/network/downloader;1"].createInstance(Ci.nsIDownloader);
-+          downloader.init(observer, target);
-+          channel.asyncOpen(downloader);
++          settle = (error, size) => {
++            if (done) return; done = true; channel = null; try { timer.cancel(); } catch (_) {}
++            if (error) reject(error); else resolve(size);
++          };
++          const attempt = () => {
++            const have = onDisk();
++            if (!fresh && have > 0 && expected > 0 && !encoded && have === expected) {
++              try { onProgress(have, expected); } catch (error) { settle(error); return; }
++              settle(null, have); return;
++            }
++            const resume = !fresh && have > 0 && !encoded && (expected < 0 || have < expected) ? {from: have, validator} : null;
++            fresh = false; learned = false; mismatch = false; ++attempts; startSize = resume ? have : 0; last = have; changed = now();
++            const current = openChannel({url, referrer, resume});
++            channel = current;
++            const observer = {
++              onDownloadComplete(_downloader, finished, status) { if (channel === current) completed(finished, status >>> 0); },
++              QueryInterface: ChromeUtils.generateQI(["nsIDownloadObserver"])};
++            const downloader = Cc["@mozilla.org/network/downloader;1"].createInstance(Ci.nsIDownloader);
++            downloader.init(observer, target);
++            current.asyncOpen(downloader);
++          };
++          const completed = (finished, status) => {
++            channel = null;
++            let code = 0;
++            try { const http = finished.QueryInterface(Ci.nsIHttpChannel); if (learn(http)) code = Number(http.responseStatus); } catch (_) {}
++            const size = onDisk();
++            if (failure) { settle(failure); return; }
++            if (cancelled) { settle(Error("Cancelled")); return; }
++            let problem = "", retry = true;
++            if (status === WRONG_PART || mismatch) { problem = "The website sent the wrong part of the file"; fresh = true; }
++            else if (status !== 0) {
++              // Only network errors (dropped, reset, timed out, offline) are worth another try;
++              // certificate and file errors are not.
++              problem = "Download failed (0x" + status.toString(16) + ")";
++              retry = (status & 0xffff0000) >>> 0 === NETWORK_ERRORS && status !== ABORTED;
++            }
++            else if (code && (code < 200 || code >= 300)) {
++              problem = "The website returned HTTP " + code;
++              retry = code >= 500 || code === 408 || code === 429 || code === 416;
++              if (code === 416) fresh = true;
++            } else if (expected > 0 && !encoded && size < expected) problem = "The connection closed before the whole file arrived";
++            else if (expected > 0 && !encoded && size > expected) { problem = "The file is larger than the website said"; fresh = true; }
++            if (!problem) {
++              try { onProgress(size, expected > 0 ? expected : size); } catch (error) { settle(error); return; }
++              settle(null, size); return;
++            }
++            // Attempts that received data reset the count; the ones that did not use it up.
++            misses = size > startSize ? 0 : misses + 1;
++            if (!retry || misses >= RETRIES || attempts >= MAX_ATTEMPTS) { settle(Error(problem + (attempts > 1 ? " after " + attempts + " tries" : ""))); return; }
++            retryAt = now() + RETRY_DELAYS_MS[Math.min(misses, RETRY_DELAYS_MS.length - 1)];
++          };
 +          timer.initWithCallback(() => {
-+            if (finished || failure) return;
-+            const size = onDisk(); if (size === last) return; last = size;
-+            try { onProgress(size, total()); } catch (error) { failure = error; try { channel.cancel(ABORTED); } catch (_) {} }
++            if (done) { try { timer.cancel(); } catch (_) {} return; }
++            if (!channel) { if (now() >= retryAt) try { attempt(); } catch (error) { settle(error); } return; }
++            if (!learned) try {
++              learned = learn(channel.QueryInterface(Ci.nsIHttpChannel));
++              if (mismatch) { channel.cancel(WRONG_PART); return; }
++            } catch (_) {}
++            const size = onDisk();
++            if (size !== last) {
++              last = size; changed = now();
++              try { onProgress(size, expected); } catch (error) { failure = error; try { channel.cancel(ABORTED); } catch (_) {} }
++            } else if (now() - changed >= STALL_MS) {
++              // No data for a minute: drop the connection and resume on a new one.
++              changed = now(); try { channel.cancel(NET_TIMEOUT); } catch (_) {}
++            }
 +          }, 500, Ci.nsITimer.TYPE_REPEATING_SLACK);
++          try { attempt(); } catch (error) { settle(error); }
 +        });
-+        return {promise, cancel: () => { try { channel.cancel(ABORTED); } catch (_) {} }};
++        return {promise, cancel: () => {
++          cancelled = true;
++          // Between attempts there is no connection to cancel.
++          if (channel) { try { channel.cancel(ABORTED); } catch (_) {} } else settle(Error("Cancelled"));
++        }};
 +      }
 +    };
 +  }
@@ -7637,10 +7734,10 @@ index 642411d..700f279 100644
      # Exact public source and reproducible configuration for the added static
      # LGPL codecs accompany the binary, not proprietary SDK material.
 diff --git a/scripts/patch-gecko-layout.py b/scripts/patch-gecko-layout.py
-index 6559b68..e1bb5c7 100644
+index 6559b68..2181029 100644
 --- a/scripts/patch-gecko-layout.py
 +++ b/scripts/patch-gecko-layout.py
-@@ -1767,6 +1767,76 @@ def main():
+@@ -1767,6 +1767,112 @@ def main():
                   '#  include "gfxOrbisPlatform.h"\n'
                   '#  define gfxToolkitPlatform gfxOrbisPlatform\n'
                   '#elif defined(MOZ_WIDGET_GTK)')
@@ -7685,23 +7782,59 @@ index 6559b68..e1bb5c7 100644
 +                 'NS_INTERFACE_MAP_END\n\n'
 +                 'NS_IMETHODIMP\nnsDownloader::CheckListenerChain() { return NS_OK; }\n\n'
 +                 'NS_IMETHODIMP\nnsDownloader::OnDataFinished(nsresult) { return NS_OK; }\n')
++    # 0.3.5: resumable. An HTTP error page never overwrites the partial file,
++    # and a 206 answer to a Range request appends to it, but only when it
++    # starts exactly where the file ends. The tuple also upgrades a tree that
++    # already has the 0.3.4 off-main-thread version of this hunk.
++    retarget = ('  // PS4Search: take the data on a stream-transport thread. If the\n'
++                '  // channel cannot be retargeted, delivery stays on the main thread.\n'
++                '  if (nsCOMPtr<nsIThreadRetargetableRequest> retargetable =\n'
++                '          do_QueryInterface(request)) {\n'
++                '    nsCOMPtr<nsIEventTarget> sts =\n'
++                '        do_GetService(NS_STREAMTRANSPORTSERVICE_CONTRACTID);\n'
++                '    if (sts) {\n'
++                '      RefPtr<mozilla::TaskQueue> queue = mozilla::TaskQueue::Create(\n'
++                '          sts.forget(), "nsDownloader Delivery Queue");\n'
++                '      (void)NS_WARN_IF(NS_FAILED(retargetable->RetargetDeliveryTo(queue)));\n'
++                '    }\n'
++                '  }\n')
++    original = ('  rv = NS_NewLocalFileOutputStream(getter_AddRefs(mSink), mLocation);\n'
++                '  if (NS_FAILED(rv)) return rv;\n')
 +    replace_once(root, 'netwerk/base/nsDownloader.cpp',
-+                 '  rv = NS_NewLocalFileOutputStream(getter_AddRefs(mSink), mLocation);\n'
-+                 '  if (NS_FAILED(rv)) return rv;\n',
-+                 '  rv = NS_NewLocalFileOutputStream(getter_AddRefs(mSink), mLocation);\n'
-+                 '  if (NS_FAILED(rv)) return rv;\n'
-+                 '  // PS4Search: take the data on a stream-transport thread. If the\n'
-+                 '  // channel cannot be retargeted, delivery stays on the main thread.\n'
-+                 '  if (nsCOMPtr<nsIThreadRetargetableRequest> retargetable =\n'
-+                 '          do_QueryInterface(request)) {\n'
-+                 '    nsCOMPtr<nsIEventTarget> sts =\n'
-+                 '        do_GetService(NS_STREAMTRANSPORTSERVICE_CONTRACTID);\n'
-+                 '    if (sts) {\n'
-+                 '      RefPtr<mozilla::TaskQueue> queue = mozilla::TaskQueue::Create(\n'
-+                 '          sts.forget(), "nsDownloader Delivery Queue");\n'
-+                 '      (void)NS_WARN_IF(NS_FAILED(retargetable->RetargetDeliveryTo(queue)));\n'
++                 (original + retarget, original),
++                 '  // PS4Search: an HTTP error page never overwrites the file, and a\n'
++                 '  // 206 answer to a Range request continues the partial file, which\n'
++                 '  // must end exactly where the answer starts.\n'
++                 '  int32_t ioFlags = -1;\n'
++                 '  if (nsCOMPtr<nsIHttpChannel> http = do_QueryInterface(request)) {\n'
++                 '    uint32_t status = 0;\n'
++                 '    if (NS_SUCCEEDED(http->GetResponseStatus(&status))) {\n'
++                 '      if (status < 200 || status > 299) return NS_OK;\n'
++                 '      if (status == 206) {\n'
++                 '        nsAutoCString range;\n'
++                 '        int64_t have = -1;\n'
++                 '        if (NS_FAILED(http->GetResponseHeader("Content-Range"_ns, range)) ||\n'
++                 '            !StringBeginsWith(range, "bytes "_ns) ||\n'
++                 '            NS_FAILED(mLocation->GetFileSize(&have))) {\n'
++                 '          return NS_ERROR_UNEXPECTED;\n'
++                 '        }\n'
++                 '        const char* digits = range.get() + 6;\n'
++                 '        char* end = nullptr;\n'
++                 '        const long long first = strtoll(digits, &end, 10);\n'
++                 "        if (end == digits || *end != '-' || first != have) {\n"
++                 '          return NS_ERROR_UNEXPECTED;\n'
++                 '        }\n'
++                 '        ioFlags = PR_WRONLY | PR_CREATE_FILE | PR_APPEND;\n'
++                 '      }\n'
 +                 '    }\n'
-+                 '  }\n')
++                 '  }\n\n'
++                 '  rv = NS_NewLocalFileOutputStream(getter_AddRefs(mSink), mLocation,\n'
++                 '                                   ioFlags);\n'
++                 '  if (NS_FAILED(rv)) return rv;\n' + retarget)
++    replace_once(root, 'netwerk/base/nsDownloader.cpp',
++                 '#include "mozilla/TaskQueue.h"\n',
++                 '#include "mozilla/TaskQueue.h"\n#include "nsIHttpChannel.h"\n'
++                 '#include "nsReadableUtils.h"\n#include "prio.h"\n#include <stdlib.h>\n')
 +    replace_once(root, 'netwerk/base/nsSocketTransport2.cpp',
 +                 '    opt.value.send_buffer_size = sndBufferSize;\n    PR_SetSocketOption(fd, &opt);\n  }\n',
 +                 '    opt.value.send_buffer_size = sndBufferSize;\n    PR_SetSocketOption(fd, &opt);\n  }\n'
@@ -8107,10 +8240,10 @@ index 14201d9..bd1ad33 100644
          self.assertIn('state.keyboard.session.active() || state.keyboardInputQuarantine', main)
          self.assertIn('input.buttons == 0', main)
 diff --git a/tests/gecko_layout_test.py b/tests/gecko_layout_test.py
-index e1239a8..e1393da 100644
+index e1239a8..d6b15f1 100644
 --- a/tests/gecko_layout_test.py
 +++ b/tests/gecko_layout_test.py
-@@ -104,6 +104,40 @@ class GeckoLayoutTests(unittest.TestCase):
+@@ -104,6 +104,57 @@ class GeckoLayoutTests(unittest.TestCase):
                        for name in names}
              self.assertEqual(first, second)
  
@@ -8143,6 +8276,23 @@ index e1239a8..e1393da 100644
 +            body = source[start:stop]
 +            self.assertLess(body.index('NS_NewLocalFileOutputStream'), body.index('RetargetDeliveryTo(queue)'))
 +            self.assertIn('NS_STREAMTRANSPORTSERVICE_CONTRACTID', body)
++            # 0.3.5 resume: error pages never touch the file; a 206 appends only
++            # when Content-Range starts at the current file size.
++            self.assertLess(body.index('if (status < 200 || status > 299) return NS_OK;'),
++                            body.index('NS_NewLocalFileOutputStream'))
++            self.assertIn('first != have', body)
++            self.assertIn('ioFlags = PR_WRONLY | PR_CREATE_FILE | PR_APPEND;', body)
++            self.assertIn('NS_NewLocalFileOutputStream(getter_AddRefs(mSink), mLocation,\n'
++                          '                                   ioFlags);', body)
++            self.assertIn('#include "nsIHttpChannel.h"', source)
++            # A tree that already has the 0.3.4 hunk upgrades to the same text.
++            old = source.replace(body[body.index('  // PS4Search: an HTTP error page'):
++                                      body.index('  if (NS_FAILED(rv)) return rv;\n  // PS4Search: take')],
++                                 '  rv = NS_NewLocalFileOutputStream(getter_AddRefs(mSink), mLocation);\n')
++            self.assertNotIn('ioFlags', old)
++            (root / names[1]).write_text(old)
++            PATCH.patch_ps4search_download_speed(root)
++            self.assertEqual((root / names[1]).read_text(), source)
 +            # The receive window is Orbis-only and set before the connect call.
 +            window = socket.index('PR_SockOpt_RecvBufferSize;\n    opt.value.recv_buffer_size = rcvBufferSize')
 +            self.assertLess(socket.rindex('#ifdef MOZ_WIDGET_ORBIS', 0, window), window)
