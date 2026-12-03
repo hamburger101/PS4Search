@@ -35,6 +35,15 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
   use less memory on the interpreter-only engine. Site information (the lock) shows how many
   requests were blocked and can turn blocking off for one site; Settings › Privacy turns it off
   everywhere. Ads a site serves from its own domain (YouTube's, for example) are not blocked.
+- **Downloads**: selecting a download link saves the file to the PS4 instead of showing an
+  error. `.pkg` files go to `/data/pkg`, where GoldHEN's Package Installer lists them; other
+  files go to `/data/PS4Search/Downloads`. Menu › Downloads shows progress and can cancel a
+  download or delete a saved file. Up to three downloads run at once.
+- **Searches that get past Google's robot check**: Google runs a heavy script before it shows
+  results, which this interpreter-only engine cannot finish, so Google keeps showing "I'm not a
+  robot". When that happens, PS4Search runs the same search on DuckDuckGo's lightweight
+  results page and sends Google searches there for a week. Choosing another search engine in
+  Settings avoids Google altogether.
 - **PS4 system keyboard** for the address bar, search and text fields on pages, with the
   console's own languages and layouts. Confirming in a search box also submits the search.
   Password fields use the built-in keyboard, which hides what you type. If the system keyboard

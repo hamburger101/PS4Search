@@ -3817,10 +3817,10 @@ index 0000000..8726f9a
 @@ -0,0 +1 @@
 +{"version":"0.1.0","manifestURL":"","publicKey":""}
 diff --git a/gecko/orbisfox/fixtures/browser-shell-host.js b/gecko/orbisfox/fixtures/browser-shell-host.js
-index 3b4d1d8..b7d0cb1 100644
+index 3b4d1d8..21b684a 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-host.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-host.js
-@@ -166,7 +166,13 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -166,7 +166,14 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
    let keyboardReleasePending=false,pointerRequested=true;
    let lastX=host.cursorX,lastY=host.cursorY,lastButtons=0,lastDiagnostics="",diagnosticText="",lastNativeScene="";
    const tabs=[],started=Date.now();let tabMutation=false,bookmarks=null,history=null,settings=null,settingsAvailable=false;
@@ -3831,11 +3831,12 @@ index 3b4d1d8..b7d0cb1 100644
 +  let governor=null,media=null,unobserveMemory=null,pendingShrink=false,updater=null,lastUpdateRevision=-1,unobserveEME=null;
 +  // PS4Search 0.3: ad/tracker blocking (per-site exceptions) and per-site zoom.
 +  let blockerExceptions=null,unobserveBlocker=null,siteZooms=null,etld=null;
++  let downloads=null,unobserveDownloads=null,pendingDownloads=[],searchFallback=null,searchFallbackUntil=0;
 +  const Cu=typeof Components!=="undefined"?Components.utils:null;
    const browserPrefs=()=>Cc["@mozilla.org/preferences-service;1"].getService(Ci.nsIPrefService);
    // Remember identity, not the old document/window graph. WeakMap keys do not
    // keep previous pages alive after Gecko releases their history/cache owners.
-@@ -191,6 +197,12 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -191,6 +198,12 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
        const apply=next=>{root.setIntPref("layout.css.prefers-color-scheme.content-override",{dark:0,light:1,system:2}[next.colorScheme]);
          root.setBoolPref("privacy.globalprivacycontrol.enabled",next.globalPrivacyControl===true);
          root.setIntPref("ui.prefersReducedMotion",next.reducedMotion?1:0);
@@ -3848,7 +3849,7 @@ index 3b4d1d8..b7d0cb1 100644
          host.setCursorSpeed(next.cursorSpeed);};
        settings=new OrbisFoxShellModel.Settings(branch.getStringPref("settings","{}"),(serialized,next)=>{
          if(profile?.snapshot().ok!==true)throw Error("Settings require a persistent profile");
-@@ -199,7 +211,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -199,7 +212,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
          catch(error){branch.setStringPref("settings",previous);try{apply(oldSettings);savePreferences(service);}catch(_rollbackError){}throw error;}
        });
        apply(settings.snapshot());settingsAvailable=true;
@@ -3857,7 +3858,7 @@ index 3b4d1d8..b7d0cb1 100644
      }catch(error){host.log("Browser UI: settings unavailable: "+String(error).slice(0,160));}
    };
    // "Open previous tabs": persist open web tabs only while the option is on,
-@@ -208,13 +220,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -208,13 +221,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      if(!settingsAvailable||(!force&&sessionFailures>=4))return;
      // A loading tab is saved by the address it is loading. Entries stay
      // within the limits sessionURLs accepts so one long URL cannot void all.
@@ -3882,7 +3883,7 @@ index 3b4d1d8..b7d0cb1 100644
      catch(error){if(branch&&previous!==null)try{branch.setStringPref("session",previous);}catch(_){}
        ++sessionFailures;host.log("Browser UI: session save failed: "+String(error).slice(0,160));}
    };
-@@ -223,12 +241,16 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -223,12 +242,16 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
    // network/TLS probes pass. Restore tabs or the custom home page then.
    const webBecameReady=()=>{
      const first=tabs[0],untouched=first&&!first.closed&&first.model.requested===OrbisFoxShellModel.HOME&&!first.model.busy;
@@ -3905,7 +3906,7 @@ index 3b4d1d8..b7d0cb1 100644
      else if(untouched&&settings.snapshot().homePage)load(settings.snapshot().homePage,first);
    };
    const initializeBookmarks=()=>{
-@@ -263,6 +285,56 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -263,6 +286,87 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
        history.visit(uri,document.title||tab.model.title);tab.lastHistoryKey=key;
      }catch(error){host.log("Browser UI: history save failed: "+String(error).slice(0,160));}
    };
@@ -3959,10 +3960,41 @@ index 3b4d1d8..b7d0cb1 100644
 +        onBlocked:tab=>{tab.blocked=(tab.blocked||0)+1;}});
 +    }catch(error){host.log("PS4Search blocker: unavailable: "+String(error).slice(0,160));}
 +  };
++  // PS4Search: a tab's own notice survives the stop of the load it replaced.
++  const notice=(tab,message)=>{if(!tab||tab.closed)return;tab.model.message=message;tab.notice=tab.model.busy?message:null;};
++  const tabForInfo=info=>{const context=info.browsingContext||info.frameBrowsingContext,embedder=context?.top?.embedderElement;
++    return embedder?tabs.find(item=>!item.closed&&item.element===embedder)||null:null;};
++  // PS4Search downloads: a tab's file responses are saved to the PS4 (ps4search-downloads.js).
++  const initializeDownloads=()=>{
++    try{
++      const store=prefStore("downloads","[]");
++      downloads=new PS4SearchDownloads.Manager({io:PS4SearchDownloads.geckoIO({Cc,Ci,io,ssm}),saved:store.value,save:store.save,
++        onFinish:item=>{if(!active)return;
++          active.model.message=item.state==="done"?(item.path.startsWith(PS4SearchDownloads.PKG_DIR+"/")?"Downloaded "+item.name+". Install it from GoldHEN’s Package Installer.":"Downloaded "+item.name+" to "+PS4SearchDownloads.DOWNLOAD_DIR)
++            :item.state==="failed"?"Download failed: "+item.name+" ("+item.error+")":"Download cancelled: "+item.name;}});
++      let supported=null;
++      try{const info=Cc["@mozilla.org/webnavigation-info;1"].getService(Ci.nsIWebNavigationInfo);supported=type=>info.isTypeSupported(type)!==0;}catch(_){}
++      unobserveDownloads=PS4SearchDownloads.observe({Cc,Ci,tabFor:tabForInfo,supported,log:message=>host.log(message),
++        onDownload:request=>{if(pendingDownloads.length<8)pendingDownloads.push(request);}});
++    }catch(error){downloads=null;host.log("PS4Search downloads: unavailable: "+String(error).slice(0,160));}
++  };
++  const startPendingDownloads=()=>{
++    while(pendingDownloads.length){const request=pendingDownloads.shift();
++      try{if(!downloads)throw Error("Downloads are unavailable");const item=downloads.start(request);notice(request.tab,"Downloading "+item.name+"… (Library › Downloads)");}
++      catch(error){notice(request.tab,"Download not started: "+String(error?.message||error).slice(0,160));}}
++  };
++  // PS4Search: Google's robot check cannot finish on this engine; see ps4search-search.js.
++  const initializeSearchFallback=()=>{try{searchFallback=prefStore("searchFallbackUntil","0");searchFallbackUntil=Number(searchFallback.value)||0;}catch(_){searchFallback=null;}};
++  const routeSearch=url=>settings.snapshot().searchEngine==="google"&&PS4SearchSearch.active(searchFallbackUntil)?PS4SearchSearch.route(url):url;
++  const runSearchFallbacks=()=>{
++    for(const tab of tabs){if(!tab.robotFallback||tab.closed)continue;const url=tab.robotFallback;tab.robotFallback=null;
++      searchFallbackUntil=Date.now()+PS4SearchSearch.REMEMBER_MS;try{searchFallback?.save(String(searchFallbackUntil));}catch(_){}
++      if(load(url,tab))notice(tab,"Google asked for a robot check this browser can’t finish, so PS4Search searched with DuckDuckGo. Google searches use DuckDuckGo for a week.");}
++  };
    const icons=createOrbisFaviconCache(Cc,Ci,io,ssm,host,()=>gates().web);
    const tabAction=callback=>{
      if(tabMutation){host.log("Browser UI: overlapping tab operation rejected");return false;}
-@@ -350,14 +422,23 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -350,14 +454,23 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      if(!bc||bc.isContent!==true||bc.useRemoteTabs||bc.useRemoteSubframes)throw new Error("Separate nonremote content context required");
      tab.nav=e.docShell.QueryInterface(Ci.nsIWebNavigation);tab.progress=e.docShell.QueryInterface(Ci.nsIWebProgress);
      e.addEventListener?.('DOMContentLoaded',event=>observeNetworking(event.originalTarget||event.target,tab),true);
@@ -3972,9 +4004,10 @@ index 3b4d1d8..b7d0cb1 100644
        onStateChange(web,request,flags,status){
          if(tab.closed||web.DOMWindow!==e.contentWindow||!(flags&Ci.nsIWebProgressListener.STATE_IS_DOCUMENT))return;
 -        if(flags&Ci.nsIWebProgressListener.STATE_START){tab.model.busy=true;tab.model.message="Loading…";tab.model.issuer="";tab.tlsSecure=false;}
-+        if(flags&Ci.nsIWebProgressListener.STATE_START){tab.formDirty=false;tab.model.busy=true;tab.model.message="Loading…";tab.model.issuer="";tab.tlsSecure=false;tab.blocked=0;tab.loadProgress=0;}
++        if(flags&Ci.nsIWebProgressListener.STATE_START){tab.notice=null;tab.formDirty=false;tab.model.busy=true;tab.model.message="Loading…";tab.model.issuer="";tab.tlsSecure=false;tab.blocked=0;tab.loadProgress=0;}
          if(flags&Ci.nsIWebProgressListener.STATE_STOP){
-           tab.model.stopped(status,tab.nav?.document?.documentURI);host.log("Browser UI: tab="+tab.id+" content document stop status=0x"+(status>>>0).toString(16));
+-          tab.model.stopped(status,tab.nav?.document?.documentURI);host.log("Browser UI: tab="+tab.id+" content document stop status=0x"+(status>>>0).toString(16));
++          tab.model.stopped(status,tab.nav?.document?.documentURI);if(tab.notice){tab.model.message=tab.notice;tab.notice=null;}host.log("Browser UI: tab="+tab.id+" content document stop status=0x"+(status>>>0).toString(16));
            tab.securityDirty=true;reportPageResources(tab);
            if((status>>>0)===0)recordVisit(tab);
 +          // PS4Search: restore a resumed tab's scroll position once, then look
@@ -3987,9 +4020,11 @@ index 3b4d1d8..b7d0cb1 100644
            if(request&&/^https:\/\//.test(tab.model.requested))try{
              const channel=request.QueryInterface(Ci.nsIChannel),info=channel.securityInfo;
              if(info){const tls=info.QueryInterface(Ci.nsITransportSecurityInfo);
-@@ -374,11 +455,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -373,12 +486,17 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+       },
        onLocationChange(web,request,location,flags=0){if(!tab.closed&&web.DOMWindow===e.contentWindow&&location){tab.securityDirty=true;
          tab.model.locationChanged(location.spec);tab.model.requested=location.spec;
++        if(!tab.robotFallback){const terms=PS4SearchSearch.robotCheckQuery(location.spec);if(terms!==null)tab.robotFallback=PS4SearchSearch.fallbackURL(terms);}
          if(flags&Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)recordVisit(tab);
 +        else applySiteZoom(tab);
        }},
@@ -4005,7 +4040,7 @@ index 3b4d1d8..b7d0cb1 100644
      bc.isActive=tab===active;
      // nsSecureBrowserUI is created lazily; create it before the first commit
      // so its state is computed for this tab's documents.
-@@ -386,18 +471,107 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -386,18 +504,107 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      host.log("Browser UI: tab="+tab.id+" genuine separate nonremote context bound");
      if(tab.pending!==null){const pending=tab.pending;tab.pending=null;load(pending,tab);}return true;
    };
@@ -4121,7 +4156,7 @@ index 3b4d1d8..b7d0cb1 100644
    };
    const closeStep=(phase,operation)=>{
      let start=null;try{if(host.diagnosticsEnabled===true)start=chrome.docShell.domWindow.performance.now();}catch(_){}
-@@ -417,8 +591,12 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -417,8 +624,12 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      if(ui.isEditing())throw new Error("Finish editing before closing a tab");if(tabs.length<=1)throw new Error("Keep one real tab; use Exit to close browser");
      const index=tabs.findIndex(t=>t.id===id);if(index<0)throw new Error("Unknown tab");const tab=tabs[index];
      const selected=tab===active;closedTabs.push(tab.model.location,tab.model.title);tab.closed=true;tabs.splice(index,1);
@@ -4136,7 +4171,7 @@ index 3b4d1d8..b7d0cb1 100644
    });
    const validField=field=>field?.isConnected&&field.ownerDocument?.nodePrincipal.isSystemPrincipal===false&&!field.disabled&&!field.readOnly&&
      (field.localName==="textarea"||field.localName==="input"&&["text","search","email","url","tel","password"].includes(field.type));
-@@ -430,7 +608,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -430,7 +641,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      const field=doc.activeElement;
      if(!validField(field)||hit!==field||field.value.length>512)return false;
      textTarget={tab:active,field,document:doc,rootDocument:active.nav.document,draft:field.value};
@@ -4147,7 +4182,7 @@ index 3b4d1d8..b7d0cb1 100644
        start:field.selectionStart??field.value.length,end:field.selectionEnd??field.value.length});return true;
    });
    const updateText=(text,start,end)=>{
-@@ -479,14 +659,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -479,14 +692,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
         target.document.activeElement!==field||field.value!==target.draft)throw new Error('Page text target changed; Enter not sent');
      host.sendEnter();textTarget=null;return true;
    });
@@ -4169,7 +4204,7 @@ index 3b4d1d8..b7d0cb1 100644
    });
    const popup=(uri,info,where,flags,principal,policy,loadNow=false,referrer=null)=>{
      if(tabMutation)throw new Error("Tab operation already in progress");tabMutation=true;
-@@ -508,8 +693,44 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -508,8 +726,45 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      return tab;
      } finally {tabMutation=false;}
    };
@@ -4204,8 +4239,9 @@ index 3b4d1d8..b7d0cb1 100644
 +    globalThis.load("/app0/assets/browser-shell-model.js");
 +    globalThis.load("/app0/assets/ps4search-tabs.js");globalThis.load("/app0/assets/ps4search-memory.js");globalThis.load("/app0/assets/ps4search-media.js");
 +    globalThis.load("/app0/assets/ps4search-update.js");globalThis.load("/app0/assets/ps4search-eme.js");globalThis.load("/app0/assets/ps4search-blocker.js");
++    globalThis.load("/app0/assets/ps4search-search.js");globalThis.load("/app0/assets/ps4search-downloads.js");
 +    governor=new PS4SearchMemory.Governor(PS4SearchTabs.DEFAULT_LIVE_TABS);
-+    closedTabs=new OrbisFoxShellModel.ClosedTabs();initializeBookmarks();initializeHistory();initializeSettings();initializeSiteZoom();initializeBlocker();
++    closedTabs=new OrbisFoxShellModel.ClosedTabs();initializeBookmarks();initializeHistory();initializeSettings();initializeSiteZoom();initializeBlocker();initializeDownloads();initializeSearchFallback();
 +    governor.setPreferred(PS4SearchTabs.clampLive(settings.snapshot().liveTabs));
 +    try{unobserveMemory=PS4SearchMemory.observe({Cc,Ci,Cu,governor,onLimit:()=>{pendingShrink=true;},log:message=>host.log(message)});}
 +    catch(error){host.log("PS4Search memory: observer unavailable: "+String(error).slice(0,160));}
@@ -4215,15 +4251,17 @@ index 3b4d1d8..b7d0cb1 100644
      host.setDiagnosticsEnabled?.(host.diagnosticsEnabled===true);
      controls=new OrbisFoxShellModel.Controller();chrome=host.createChromeBrowser(1280,720);
      chrome.loadURI(io.newURI(CHROME),{triggeringPrincipal:ssm.getSystemPrincipal()});
-@@ -533,6 +754,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -533,7 +788,8 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
            const candidate=win.wrappedJSObject.OrbisFoxShell;
            if(!candidate?.ready||!candidate.contentElement()?.docShell){if(Date.now()-started>15000)throw new Error("Chrome/content readiness timeout");return;}
            ui=candidate;
+-          ui.bind({navigate:text=>action(()=>load(text==="home"?homeTarget():OrbisFoxShellModel.navigationText(text,settings.snapshot().searchEngine))),search:text=>action(()=>load(OrbisFoxShellModel.homeAddress(text,settings.snapshot().searchEngine))),
 +          if(updater)updater.web={subtle:win.crypto?.subtle,atob:text=>win.atob(text),TextDecoder:win.TextDecoder};
-           ui.bind({navigate:text=>action(()=>load(text==="home"?homeTarget():OrbisFoxShellModel.navigationText(text,settings.snapshot().searchEngine))),search:text=>action(()=>load(OrbisFoxShellModel.homeAddress(text,settings.snapshot().searchEngine))),
++          ui.bind({navigate:text=>action(()=>load(text==="home"?homeTarget():routeSearch(OrbisFoxShellModel.navigationText(text,settings.snapshot().searchEngine)))),search:text=>action(()=>load(routeSearch(OrbisFoxShellModel.homeAddress(text,settings.snapshot().searchEngine)))),
              settings:()=>({...settings.snapshot(),diagnostics:host.diagnosticsEnabled===true}),
              setDiagnostics:value=>action(()=>{host.setDiagnosticsEnabled(value===true);return true;}),
-@@ -542,11 +764,33 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+             clearDiagnosticLogs:()=>{host.setDiagnosticsEnabled(false);return createOrbisLogCleaner(Cc,Ci)();},
+@@ -542,11 +798,33 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
                // the old default (and the current tab); manual zooms are kept.
                if(changes.defaultZoom!==undefined)for(const tab of tabs){const context=tab.element?.frameLoader?.browsingContext;
                  if(context&&(tab===active||tab.zoom===oldZoom)){tab.zoom=changes.defaultZoom;context.fullZoom=tab.zoom/100;}}
@@ -4259,7 +4297,7 @@ index 3b4d1d8..b7d0cb1 100644
                if(tabs.length<OrbisFoxShellModel.MAX_TABS){const tab=newTab(item.url);if(tab.pending!==item.url&&tab.model.requested!==item.url)return false;}
                else if(!load(item.url))return false;
                closedTabs.remove(index);return true;}),
-@@ -561,7 +805,16 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -561,7 +839,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
                if(!mask)throw Error("Site data clearing unavailable");
                service.deleteData(mask,{onDataDeleted(failed){host.log("Browser UI: cookies/site data cleared failedFlags="+(failed>>>0));try{done?.((failed>>>0)===0);}catch(_){}}});
                return true;}),
@@ -4269,6 +4307,9 @@ index 3b4d1d8..b7d0cb1 100644
 +            // per-site switch (the page reloads so the change takes effect).
 +            blocking:()=>{const site=siteKey(active?.model.location||"");
 +              return {enabled:settings.snapshot().contentBlocking!==false,site,siteAllowed:!!site&&!!blockerExceptions?.has(site),blocked:active?.blocked||0,available:!!unobserveBlocker};},
++            downloads:()=>downloads?.list()||[],downloadsRevision:()=>downloads?.revision??-1,downloadsAvailable:()=>!!downloads&&!!unobserveDownloads,
++            cancelDownload:id=>!!downloads?.cancel(id),
++            removeDownload:id=>action(()=>{if(!downloads?.remove(id))throw Error("Download not found");return true;}),
 +            toggleSiteBlocking:()=>action(()=>{const site=siteKey(active?.model.location||"");if(!site||!blockerExceptions)throw Error("Blocking can only be changed for websites");
 +              const off=blockerExceptions.toggle(site);active.model.message=off?"Ad and tracker blocking turned off for "+site:"Ad and tracker blocking turned on for "+site;
 +              if(!active.model.busy&&active.nav){active.beforeLoad=documentID(active.nav.document);active.reported=false;active.model.begin(active.model.location);active.nav.reload(Ci.nsIWebNavigation.LOAD_FLAGS_NONE);}
@@ -4277,7 +4318,7 @@ index 3b4d1d8..b7d0cb1 100644
              find:(text,backwards=false)=>action(()=>{if(typeof text!=='string'||!text.trim()||text.length>512)throw Error('Enter text to find');const finder=active.nav.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIWebBrowserFind);finder.searchString=text;finder.wrapFind=true;finder.findBackwards=!!backwards;const found=finder.findNext();active.model.message=found?'Match found':'No match found';return found;}),
              exitContentFullscreen:()=>action(()=>{chrome.docShell.domWindow.windowUtils.exitFullscreen();return true;}),
              escape:()=>action(()=>{host.sendEscape();return true;}),pointer:value=>{pointerRequested=value;host.setPointerInputEnabled(value&&!keyboardReleasePending);},
-@@ -571,13 +824,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -571,13 +861,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
              removeBookmark:url=>action(()=>{if(!bookmarks)throw Error("Bookmark storage unavailable");bookmarks.remove(url);return true;}),
              clearHistory:()=>action(()=>{if(!history)throw Error("History storage unavailable");history.clear();
                // Clearing history also forgets closed tabs and the saved session list.
@@ -4296,7 +4337,7 @@ index 3b4d1d8..b7d0cb1 100644
                try{if(media.paused){host.log('Browser media command: play requested; awaiting actual result');media.play().then(()=>host.log('Browser media command: play resolved paused='+media.paused+' time='+media.currentTime),error=>host.log('Browser media command: play rejected '+String(error).slice(0,180)));}
                  else{media.pause();host.log('Browser media command: pause requested paused='+media.paused);}return true;
                }finally{handling.destruct();}
-@@ -587,6 +842,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -587,6 +879,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
                const added=bookmarks.toggle(active.model.location,active.nav.document?.title||active.model.title);
                active.model.message=added?"Bookmark saved":"Bookmark removed";return true;
              }),
@@ -4304,7 +4345,7 @@ index 3b4d1d8..b7d0cb1 100644
              openKeyboard:draft=>{const opened=host.openAddressKeyboard(draft);if(opened)keyboardPending="address";return opened;},
              openTextKeyboard:draft=>{const opened=host.openTextKeyboard(draft);if(opened)keyboardPending="text";return opened;},
              keyboardConfirm:()=>host.keyboardConfirmButton,commitText,updateText,enterText,cancelText:()=>{textTarget=null;},
-@@ -606,7 +862,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -606,7 +899,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
              openURI:(uri,info,where,flags,principal,policy)=>popup(uri,info,where,flags,principal,policy,true).element.frameLoader.browsingContext,
              openURIInFrame:(uri,params,where,flags,name)=>popup(uri,params.openWindowInfo,where,flags,params.triggeringPrincipal,params.policyContainer,true,params.referrerInfo).element,
              canClose:()=>true,get tabCount(){return tabs.length;},QueryInterface:ChromeUtils.generateQI(["nsIBrowserDOMWindow"])};
@@ -4313,7 +4354,7 @@ index 3b4d1d8..b7d0cb1 100644
              linkData:event=>ChromeUtils.importESModule('resource://gre/modules/BrowserUtils.sys.mjs').BrowserUtils.hrefAndLinkNodeForClickEvent(event),
              checkedURI,ssm,Cc,Ci,popup,log:message=>host.log(message)});
            win.addEventListener('chromelinkclick',middleLink,true);
-@@ -615,7 +871,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -615,7 +908,10 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
            host.log("Browser UI: privileged shell / real bounded tabs / content separation verified");
          }
          tickPhase(timing,'input');
@@ -4321,10 +4362,11 @@ index 3b4d1d8..b7d0cb1 100644
 +        for(const tab of tabs)if(tab.element&&!bindTab(tab)&&Date.now()-tab.created>5000)throw new Error("New content tab readiness timeout");
 +        // Memory-pressure shrink requested by the observer; never mid-operation.
 +        if(pendingShrink&&!tabMutation&&!ui.isEditing()){pendingShrink=false;tabAction(enforceLimit);}
++        if(!tabMutation){startPendingDownloads();runSearchFallbacks();}
          if(!active.nav)return;
          if(host.cursorX!==lastX||host.cursorY!==lastY)ui.pointerMoved();lastX=host.cursorX;lastY=host.cursorY;
          const releasedCross=(lastButtons&1)&&!(host.buttons&1)&&!(lastButtons&8190);lastButtons=host.buttons;
-@@ -669,13 +927,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -669,13 +965,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
          const snapshot=network?.snapshot();if(!https&&snapshot?.storage.ok&&snapshot.dns.ok)https=startTrustedHTTPSProbes(Cc,Ci,io,ssm,host,snapshot);
          if(!webWasReady&&gates().web){webWasReady=true;webBecameReady();}
          if(webWasReady&&ticks%30===0)saveSession();
@@ -4342,13 +4384,15 @@ index 3b4d1d8..b7d0cb1 100644
          if(active.model.security!==lastSecurity){lastSecurity=active.model.security;lastNativeScene="";}
          if(host.setNativeChromeState&&ui.nativeChromeScene&&(ticks%30===0||!lastNativeScene)){
            const scene=keyboardReleasePending?'':ui.nativeChromeScene();if(typeof scene==='string'&&scene!==lastNativeScene){host.setNativeChromeState(scene);lastNativeScene=scene;}}
-@@ -688,6 +948,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -688,6 +986,11 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      tm.spinEventLoopUntil("OrbisFox bounded real-tab shell",()=>!alive);
    }finally{
      try{removeFullscreen?.();}catch(_){}
 +    try{unobserveMemory?.();}catch(_){}
 +    try{unobserveEME?.();}catch(_){}
 +    try{unobserveBlocker?.();}catch(_){}
++    try{unobserveDownloads?.();}catch(_){}
++    try{for(const item of downloads?.list()||[])if(item.state==="downloading")downloads.cancel(item.id);}catch(_){}
      if(middleLink)chrome?.docShell.domWindow.removeEventListener('chromelinkclick',middleLink,true);
      const cleanup=(name,callback)=>{try{callback();}catch(error){host.log("ERROR: shell cleanup "+name+": "+error);}};
      if(webWasReady)cleanup("session",()=>saveSession(true));
@@ -4432,7 +4476,7 @@ index 6320f0c..59fcfe3 100644
 +    resolveAddress, homeAddress, navigationText, sessionURLs, loadError, suggestions});
  })();
 diff --git a/gecko/orbisfox/fixtures/browser-shell-ui.js b/gecko/orbisfox/fixtures/browser-shell-ui.js
-index 459869a..95edab3 100644
+index 459869a..1beb022 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-ui.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-ui.js
 @@ -20,7 +20,12 @@ function initializeOrbisFoxShell() {
@@ -4466,7 +4510,7 @@ index 459869a..95edab3 100644
    const empty=list=>{while(list.children.length)list.children[0].remove();};
    const siteButton=(item,id,activate=()=>{if(actions?.navigate(item.url))page();})=>{
      const button=document.createElement("button");button.appendChild(icon(item.url));const title=document.createElement('span');title.textContent=item.title||item.url;button.appendChild(title);button.title=item.url;button.dataset.control=id;button.disabled=!webReady;
-@@ -63,6 +79,32 @@ function initializeOrbisFoxShell() {
+@@ -63,14 +79,65 @@ function initializeOrbisFoxShell() {
        const row=document.createElement("div");row.className="bookmark-row";row.appendChild(siteButton(item,"recent-"+index));list.appendChild(row);
      }
    };
@@ -4499,7 +4543,41 @@ index 459869a..95edab3 100644
    const rowButton=(label,control,handler,disabled=false)=>{const button=document.createElement("button");button.className="library-action";button.textContent=label;button.dataset.control=control;button.disabled=disabled;button.addEventListener("click",handler);return button;};
    const renderLibrary=()=>{
      if($("library-panel").hidden)return;
-@@ -107,15 +149,42 @@ function initializeOrbisFoxShell() {
+     const closedRevision=actions?.closedTabsRevision?.()??-1;
+-    const signature=libraryMode+":"+libraryLimit+":"+String(bookmarkSignature)+":"+String(historySignature)+":"+closedRevision+":"+webReady;
++    const signature=libraryMode+":"+libraryLimit+":"+String(bookmarkSignature)+":"+String(historySignature)+":"+closedRevision+":"+webReady+":"+(actions?.downloadsRevision?.()??-1);
+     if(signature===librarySignature)return;librarySignature=signature;keepFocus("library-panel",()=>rebuildLibrary());
+   };
++  // PS4Search: Library › Downloads lists saved files with progress, Cancel and Delete.
++  const bytes=value=>!(value>0)?"0 KB":value<1048576?Math.max(1,Math.round(value/1024))+" KB":value<1073741824?(value/1048576).toFixed(1)+" MB":(value/1073741824).toFixed(2)+" GB";
++  const rebuildDownloads=()=>{
++    const items=actions?.downloads?.()||[],available=actions?.downloadsAvailable?.()!==false;
++    text($("library-title"),"Downloads");$("clear-history").hidden=true;
++    text($("library-status"),!available?"Downloads are unavailable in this build.":items.length?
++      ".pkg files are saved to /data/pkg for GoldHEN’s Package Installer; other files to /data/PS4Search/Downloads.":
++      "No downloads yet. Select a download link on a website to save the file to the PS4.");
++    const list=$("library-list");empty(list);
++    for(const [index,item] of items.slice(0,libraryLimit).entries()){
++      const row=document.createElement("div");row.className="library-row";row.dataset.state=item.state;
++      const label=document.createElement("div");label.className="library-link";
++      const title=document.createElement("span"),detail=document.createElement("span");title.textContent=item.name;detail.className="library-url";
++      detail.textContent=item.state==="downloading"?(item.size>0?Math.floor(item.received*100/item.size)+"% · "+bytes(item.received)+" of "+bytes(item.size):bytes(item.received)+" so far"):
++        item.state==="done"?bytes(item.size)+" · "+item.path:item.state==="failed"?"Failed: "+item.error:"Cancelled";
++      label.appendChild(title);label.appendChild(detail);row.appendChild(label);
++      const refresh=()=>{librarySignature=null;renderLibrary();};
++      if(item.state==="downloading")row.appendChild(rowButton("Cancel","library-cancel-"+index,()=>{actions?.cancelDownload?.(item.id);refresh();}));
++      else row.appendChild(rowButton(item.state==="done"?"Delete file":"Remove","library-remove-"+index,()=>{actions?.removeDownload?.(item.id);refresh();}));
++      list.appendChild(row);
++    }
++    $("library-more").hidden=items.length<=libraryLimit;
++  };
+   const rebuildLibrary=()=>{
++    for(const [id,mode] of [["library-downloads","downloads"]])if($(id))attribute($(id),"aria-pressed",String(libraryMode===mode));
++    if(libraryMode==="downloads"){for(const id of ["library-history","library-bookmarks","library-closed"])attribute($(id),"aria-pressed","false");rebuildDownloads();return;}
+     const isHistory=libraryMode==="history",isClosed=libraryMode==="closed-tabs";
+     const items=isClosed?actions?.closedTabs?.()||[]:isHistory?historyItems:bookmarkItems;
+     text($("library-title"),isClosed?"Recently closed tabs":isHistory?"Browsing history":"Bookmarks");
+@@ -107,15 +174,42 @@ function initializeOrbisFoxShell() {
      const controls=kind==='controls';$('settings-general').hidden=controls;$('settings-controls').hidden=!controls;
      attribute($('settings-general-tab'),'aria-selected',String(!controls));attribute($('settings-controls-tab'),'aria-selected',String(controls));
    };
@@ -4543,7 +4621,7 @@ index 459869a..95edab3 100644
      const confirming=Date.now()<clearConfirmUntil;attribute($("clear-site-data"),"data-confirm",String(confirming));
      text($("clear-site-data"),confirming?"Press again to clear all cookies and site data":"Clear cookies and site data…");
      for(const scheme of ['system','light','dark'])attribute($('color-'+scheme),'aria-pressed',String((settings.colorScheme||'system')===scheme));
-@@ -124,28 +193,38 @@ function initializeOrbisFoxShell() {
+@@ -124,28 +218,38 @@ function initializeOrbisFoxShell() {
      rangeVisual('cursor-speed',settings.cursorSpeed*100);rangeVisual('default-zoom',settings.defaultZoom||100);
      attribute($('diagnostics-toggle'),'aria-checked',String(settings.diagnostics===true));
      text($('diagnostics-toggle'),'Save diagnostic logs: '+(settings.diagnostics===true?'On':'Off'));
@@ -4587,7 +4665,7 @@ index 459869a..95edab3 100644
    const focus=e=>{focused?.removeAttribute("data-focused");focused=e;if(e){setPointer(false);e.setAttribute("data-focused","true");e.focus();}};
    const closePanels=()=>{for(const id of panels)$(id).hidden=true;attribute($("site-identity"),"aria-expanded","false");clearConfirmUntil=0;};
    const page=()=>{closePanels();if(latest)$("address").value=latest.location===OrbisFoxShellModel.HOME?"":latest.location;focused?.removeAttribute("data-focused");focused=null;setPointer(true);api.contentElement().focus();};
-@@ -158,8 +237,24 @@ function initializeOrbisFoxShell() {
+@@ -158,8 +262,24 @@ function initializeOrbisFoxShell() {
      [...(symbols?'-.:/?@&#%':shift?'ZXCVBNM.-':'zxcvbnm.-')],
      ['Shift',symbols?'ABC':'Symbols','Space','Delete','←','→','Clear','Enter','Done','Close']
    ];
@@ -4613,7 +4691,7 @@ index 459869a..95edab3 100644
    const renderKeyboard=()=>{
      empty($('keyboard-keys'));keyRows.length=0;
      for(const row of keyboardRows()){
-@@ -172,6 +267,7 @@ function initializeOrbisFoxShell() {
+@@ -172,6 +292,7 @@ function initializeOrbisFoxShell() {
    };
    const closeKeyboard=()=>{
      if(!keyboard)return;keyboard=null;$('keyboard-draft').value='';$('keyboard-password').value='';$('keyboard-panel').hidden=true;empty($('keyboard-keys'));keyRows.length=0;
@@ -4621,7 +4699,7 @@ index 459869a..95edab3 100644
      nativeEditing=false;actions?.keyboardActive?.(false);
    };
    const applyDraft=()=>{
-@@ -183,6 +279,7 @@ function initializeOrbisFoxShell() {
+@@ -183,6 +304,7 @@ function initializeOrbisFoxShell() {
      }else if(editing==='address')$('address').value=draft.value;
      else if(editing==='search')$('home-search').value=draft.value;
      else $('find-text').value=draft.value;
@@ -4629,7 +4707,7 @@ index 459869a..95edab3 100644
      draft.focus();
    };
    // shortcut: code-point movement, not full grapheme/IME composition; extend with multilingual input.
-@@ -211,15 +308,24 @@ function initializeOrbisFoxShell() {
+@@ -211,15 +333,24 @@ function initializeOrbisFoxShell() {
      if(length>keyboard.limit&&length>=value.length)return;
      draft.value=value.slice(0,start)+insert+value.slice(end);draft.setSelectionRange(start+insert.length,start+insert.length);applyDraft();
    };
@@ -4655,7 +4733,15 @@ index 459869a..95edab3 100644
      draft.setSelectionRange(options.start??0,options.end??value.length);
    };
    for(const id of ['keyboard-draft','keyboard-password'])$(id).addEventListener('input',()=>applyDraft());
-@@ -252,6 +358,10 @@ function initializeOrbisFoxShell() {
+@@ -245,13 +376,17 @@ function initializeOrbisFoxShell() {
+     if(!actions||nativeEditing)return;
+     if(name==="fullscreen"){closePanels();setFullscreen(!fullscreen);page();}
+     else if(name==="bookmark"){actions.toggleBookmark?.();renderBookmarks();}
+-    else if(name==="bookmarks"||name==="history"||name==="closed-tabs")showLibrary(name);
++    else if(name==="bookmarks"||name==="history"||name==="closed-tabs"||name==="downloads")showLibrary(name);
+     else if(name==="site-info")showSiteInfo();
+     else if(name==="home-current"){if(/^https?:\/\//i.test(latest?.location||""))saveSettings({homePage:latest.location});}
+     else if(name==="home-default")saveSettings({homePage:""});
      else if(name==="restore-session")saveSettings({restoreSession:actions.settings().restoreSession!==true});
      else if(name==="gpc-toggle")saveSettings({globalPrivacyControl:actions.settings().globalPrivacyControl!==true});
      else if(name==="reduced-motion")saveSettings({reducedMotion:actions.settings().reducedMotion!==true});
@@ -4666,7 +4752,7 @@ index 459869a..95edab3 100644
      else if(name==="clear-site-data"){
        // Irreversible: require a second press within five seconds.
        if(Date.now()>=clearConfirmUntil){clearConfirmUntil=Date.now()+5000;renderSettings();text($("settings-status"),"This signs you out of websites. Press again to confirm.");return;}
-@@ -289,6 +399,13 @@ function initializeOrbisFoxShell() {
+@@ -289,6 +424,13 @@ function initializeOrbisFoxShell() {
      else if(name==="diagnostics"){closePanels();$("diagnostic-panel").hidden=false;focus(visibleControls()[0]);}
      else if(name==="exit")actions.exit();
      else if(name==="new-tab"){if(actions.newTab())page();}
@@ -4680,7 +4766,7 @@ index 459869a..95edab3 100644
      else if(name==="close-tab"){actions.closeTab();page();}
      else if(name==="home"&&actions.navigate("home"))page();
    };
-@@ -319,13 +436,13 @@ function initializeOrbisFoxShell() {
+@@ -319,13 +461,13 @@ function initializeOrbisFoxShell() {
      bind(callbacks){if(actions)throw new Error("Shell already bound");actions=callbacks;},
      setContentFullscreen(enabled,origin=''){
        if(enabled){closePanels();setFullscreen(true);page();fullscreenNoticeUntil=Date.now()+5000;
@@ -4696,7 +4782,7 @@ index 459869a..95edab3 100644
        const e=document.createElementNS("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul","browser");
        e.id=id;e.hidden=true;e.setAttribute("type","content");e.setAttribute("flex","1");if(openWindowInfo)e.openWindowInfo=openWindowInfo;
        $("content-deck").appendChild(e);contents.set(id,e);return e;
-@@ -337,6 +454,9 @@ function initializeOrbisFoxShell() {
+@@ -337,6 +479,9 @@ function initializeOrbisFoxShell() {
      removeContent(id){if(!contents.has(id))return;const e=contents.get(id);e.remove();contents.delete(id);},
      renderTabs(tabs,active){
        selected=active;const alive=new Set(tabs.map(t=>t.id));
@@ -4706,7 +4792,7 @@ index 459869a..95edab3 100644
        for(const [id,label] of labels)if(!alive.has(id)){label.container.remove();labels.delete(id);}
        for(const tab of tabs){
          let label=labels.get(tab.id);
-@@ -355,14 +475,16 @@ function initializeOrbisFoxShell() {
+@@ -355,14 +500,16 @@ function initializeOrbisFoxShell() {
              container.appendChild(button);container.appendChild(close);$("tab-buttons").appendChild(container);label={container,button,title,dot,close};
            }labels.set(tab.id,label);
          }
@@ -4724,7 +4810,7 @@ index 459869a..95edab3 100644
        const add=(element,code)=>{if(!element?.getBoundingClientRect)return;const r=element.getBoundingClientRect();
          const x=Math.round(r.left),y=Math.round(r.top),w=Math.round(r.width),h=Math.round(r.height);
          if(!element.hidden&&element.getClientRects().length&&x>=0&&y>=0&&w>0&&h>0&&x+w<=1280&&(code>=43?y>=650&&y+h<=720:y+h<=104))controls.push([code,x,y,w,h,element.disabled?0:1].join(',')+';');};
-@@ -374,8 +496,9 @@ function initializeOrbisFoxShell() {
+@@ -374,8 +521,9 @@ function initializeOrbisFoxShell() {
      nativeCommand(wire){
        if(typeof wire!=='string'||nativeEditing)return false;const match=/^(\d{1,2}):([a-z0-9-]*)$/.exec(wire);if(!match)return false;
        const code=Number(match[1]),target=match[2];
@@ -4736,7 +4822,7 @@ index 459869a..95edab3 100644
        else if(code===1)actions.back();else if(code===2)actions.forward();else if(code===3)actions.reload();
        else if(code===4){actions.navigate('home');page();}else if(code===5)edit();else if(code===7)command('bookmark');else if(code===8){if(!actions.newTab())return false;page();}
        else if(code>=30&&code<=34)command(['fullscreen','bookmark','bookmarks','history','settings'][code-30]);else if(code===36)command('exit');else if(code===37)command('closed-tabs');else if(code===9)command('site-info');else if(code===38)command('find');else if(code===39)command('zoom-out');else if(code===40)command('zoom-in');else if(code===41)command('zoom-reset');else if(code===42)escape();else if(code>=43&&code<=46)command(['find-edit','find-previous','find-next','find-close'][code-43]);else return false;
-@@ -389,21 +512,32 @@ function initializeOrbisFoxShell() {
+@@ -389,21 +537,32 @@ function initializeOrbisFoxShell() {
      },
      isEditing(){return nativeEditing;},
      editText(text,options={}){edit("text",text,options);},
@@ -4775,7 +4861,7 @@ index 459869a..95edab3 100644
              keyRow=(keyRow+(name==='up'?-1:1)+keyRows.length)%keyRows.length;keyColumn=Math.min(keyColumn,keyRows[keyRow].length-1);
            }else keyColumn=(keyColumn+(name==='left'?-1:1)+keyRows[keyRow].length)%keyRows[keyRow].length;
            selectKey();
-@@ -411,6 +545,10 @@ function initializeOrbisFoxShell() {
+@@ -411,6 +570,10 @@ function initializeOrbisFoxShell() {
          return;
        }
        if(nativeEditing)return;
@@ -4786,7 +4872,7 @@ index 459869a..95edab3 100644
        if(["left","right","up","down"].includes(name)){
          if(focused===$("default-zoom")&&(name==="left"||name==="right")){saveSettings({defaultZoom:Math.max(50,Math.min(200,Number(focused.value)+(name==='left'?-10:10)))});return;}
          if(focused===$("cursor-speed")&&(name==="left"||name==="right")){
-@@ -432,6 +570,12 @@ function initializeOrbisFoxShell() {
+@@ -432,6 +595,12 @@ function initializeOrbisFoxShell() {
        const revision=actions?.faviconRevision?.()??0;if(revision!==lastIconRevision){lastIconRevision=revision;for(const image of document.querySelectorAll('.site-icon'))setIcon(image,image.dataset.site);}
        const bookmarked=bookmarkItems.some(item=>item.url===state.location);attribute($("bookmark-button"),'aria-pressed',String(bookmarked));attribute($("bookmark-button"),'aria-label',bookmarked?'Remove this bookmark':'Bookmark this page');property($("bookmark-button"),'title',bookmarked?'Remove this bookmark':'Bookmark this page');
        text($("zoom-value"),(actions.zoomValue?.()||100)+'%');
@@ -4799,15 +4885,18 @@ index 459869a..95edab3 100644
        property($("back"),'disabled',!state.canBack);property($("forward"),'disabled',!state.canForward);
        if($("reload").dataset.busy!==String(!!state.busy))$("reload").dataset.busy=String(!!state.busy);property($("reload"),'title',state.busy?"Stop":"Reload");attribute($("reload"),"aria-label",state.busy?"Stop":"Reload");
        if(!api.isEditing()&&document.activeElement!==$("address"))property($("address"),'value',homeVisible?"":state.location);
-@@ -440,6 +584,7 @@ function initializeOrbisFoxShell() {
+@@ -439,7 +608,9 @@ function initializeOrbisFoxShell() {
+       const security=homeVisible?"local":typeof state.security==="string"?state.security:state.location.startsWith("http:")?"insecure":state.location.startsWith("https:")?"":"local";
        attribute($("site-identity"),"data-security",security);text($("security"),SECURITY_LABELS[security]??"");
        attribute($("site-identity"),"aria-label",security==="secure"?"Secure connection — site information":security==="insecure"||security==="broken"?"Connection not secure — site information":"Site information");
-       if(lastStatusMessage!==state.message){lastStatusMessage=state.message;if(/^(Found:|Not found:)/.test(state.message))statusUntil=Date.now()+3000;}
+-      if(lastStatusMessage!==state.message){lastStatusMessage=state.message;if(/^(Found:|Not found:)/.test(state.message))statusUntil=Date.now()+3000;}
++      if(lastStatusMessage!==state.message){lastStatusMessage=state.message;if(/^(Found:|Not found:)/.test(state.message))statusUntil=Date.now()+3000;
++        else if(/^(Download|Google asked)/.test(state.message))statusUntil=Date.now()+6000;}
 +      if(fullscreen&&Date.now()<mediaOsdUntil)renderMediaOsd();
        if(!$("fullscreen-notice").hidden&&Date.now()>=fullscreenNoticeUntil){$("fullscreen-notice").hidePopover?.();$("fullscreen-notice").hidden=true;}
        property($("browser-footer"),'hidden',fullscreen||!(state.busy||state.error||Date.now()<statusUntil));text($("status"),state.message);if($("status").dataset.error!==String(!!state.error))$("status").dataset.error=String(!!state.error);
        text($("diagnostic-text"),diagnostics);
-@@ -448,6 +593,14 @@ function initializeOrbisFoxShell() {
+@@ -448,6 +619,14 @@ function initializeOrbisFoxShell() {
        // Gecko reports only after every cleaner settles; never leave the user guessing.
        if(clearPendingSince&&Date.now()-clearPendingSince>60000){clearPendingSince=0;text($("settings-status"),"Clearing is taking longer than expected. You can keep browsing.");}
      },
@@ -4864,7 +4953,7 @@ index 7289a4d..74a04d9 100644
 +#site-blocking-toggle{margin:0 8px 8px 0}
 +#content-blocking[aria-checked='true']{border-color:#5fb27a}
 diff --git a/gecko/orbisfox/fixtures/browser.xhtml b/gecko/orbisfox/fixtures/browser.xhtml
-index bea3dce..da280e0 100644
+index bea3dce..4c93486 100644
 --- a/gecko/orbisfox/fixtures/browser.xhtml
 +++ b/gecko/orbisfox/fixtures/browser.xhtml
 @@ -1,17 +1,19 @@
@@ -4890,7 +4979,7 @@ index bea3dce..da280e0 100644
        <span class="spacer"></span>
      </div>
      <nav aria-label="Navigation">
-@@ -24,9 +26,9 @@
+@@ -24,18 +26,24 @@
        <button id="menu-button" data-control="menu" title="Browser menu" aria-label="Browser menu"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
      </nav>
    </header>
@@ -4903,8 +4992,11 @@ index bea3dce..da280e0 100644
        <div class="home-search-row"><input id="home-search" data-control="home-search" maxlength="512" placeholder="Search the web or enter a website" aria-label="Search or website"/><button id="home-go" data-control="home-go" data-command="home-go">Go</button></div>
        <h2 class="home-heading">Recently visited</h2><div id="recent-list" aria-label="Recently visited websites"></div><p id="recent-empty">Your recent websites will appear here.</p>
        <h2 class="home-heading">Bookmarks</h2><div id="bookmark-list" aria-label="Bookmarked websites"></div>
-@@ -36,6 +38,12 @@
-       <div class="library-tabs"><button id="library-bookmarks" data-control="library-bookmarks" data-command="bookmarks">Bookmarks</button><button id="library-history" data-control="library-history" data-command="history">History</button><button id="library-closed" data-control="library-closed" data-command="closed-tabs">Recently closed tabs</button><button id="clear-history" data-control="clear-history" data-command="clear-history" hidden="hidden">Clear this history list</button></div>
+     </section>
+     <section id="library-panel" hidden="hidden" aria-labelledby="library-title">
+       <div class="library-heading"><h1 id="library-title">Bookmarks</h1><button data-control="library-close" data-command="page">Back to browser</button></div>
+-      <div class="library-tabs"><button id="library-bookmarks" data-control="library-bookmarks" data-command="bookmarks">Bookmarks</button><button id="library-history" data-control="library-history" data-command="history">History</button><button id="library-closed" data-control="library-closed" data-command="closed-tabs">Recently closed tabs</button><button id="clear-history" data-control="clear-history" data-command="clear-history" hidden="hidden">Clear this history list</button></div>
++      <div class="library-tabs"><button id="library-bookmarks" data-control="library-bookmarks" data-command="bookmarks">Bookmarks</button><button id="library-history" data-control="library-history" data-command="history">History</button><button id="library-closed" data-control="library-closed" data-command="closed-tabs">Recently closed tabs</button><button id="library-downloads" data-control="library-downloads" data-command="downloads">Downloads</button><button id="clear-history" data-control="clear-history" data-command="clear-history" hidden="hidden">Clear this history list</button></div>
        <p id="library-status" role="status"></p><div id="library-list"></div><button id="library-more" data-control="library-more" data-command="library-more" hidden="hidden">Show more</button>
      </section>
 +    <section id="tab-grid-panel" hidden="hidden" aria-labelledby="tab-grid-title">
@@ -4916,7 +5008,7 @@ index bea3dce..da280e0 100644
    </main>
    <div id="find-bar" hidden="hidden" role="search" aria-label="Find in page">
      <button id="find-close" data-control="find-close" data-command="find-close" aria-label="Close find bar" title="Close · Circle / Escape"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-@@ -47,7 +55,8 @@
+@@ -47,42 +55,52 @@
    <div id="fullscreen-notice" popover="manual" role="status" hidden="hidden"></div>
    <div id="browser-footer" class="status-popup" hidden="hidden"><span id="status" role="status"></span></div><span id="focus-hint" hidden="hidden"></span>
    <section id="menu-panel" hidden="hidden" aria-label="Browser menu">
@@ -4926,7 +5018,10 @@ index bea3dce..da280e0 100644
      <button data-control="menu-home" data-command="home">Home</button>
      <button id="fullscreen-button" data-control="fullscreen" data-command="fullscreen">Fullscreen · Options to exit</button>
      <button data-control="bookmarks" data-command="bookmarks">Bookmarks</button>
-@@ -57,32 +66,40 @@
+     <button data-control="history" data-command="history">Browsing history</button>
+     <button data-control="menu-closed-tabs" data-command="closed-tabs">Recently closed tabs</button>
++    <button data-control="menu-downloads" data-command="downloads">Downloads</button>
+     <button data-control="find" data-command="find">Find in Page</button>
      <div class="zoom-row"><button data-control="zoom-out" data-command="zoom-out" aria-label="Zoom out">−</button><button id="zoom-value" data-control="zoom-reset" data-command="zoom-reset" aria-label="Reset zoom to saved default" title="Reset zoom">100%</button><button data-control="zoom-in" data-command="zoom-in" aria-label="Zoom in">+</button></div>
      <button id="close-tab" data-control="close-tab" data-command="close-tab">Close current tab</button><hr/>
      <button data-control="settings" data-command="settings">Settings</button>
@@ -4972,7 +5067,7 @@ index bea3dce..da280e0 100644
      <button data-control="site-close" data-command="page">Close</button>
    </section>
    <section id="diagnostic-panel" hidden="hidden" aria-label="Diagnostics">
-@@ -94,9 +111,10 @@
+@@ -94,9 +112,10 @@
        <h2 id="keyboard-title">Address / search</h2>
        <textarea id="keyboard-draft" class="keyboard-input" rows="2" maxlength="512" spellcheck="false" autocomplete="off" aria-label="Text to edit"></textarea>
        <input id="keyboard-password" class="keyboard-input" type="password" maxlength="512" autocomplete="off" aria-label="Password to edit" hidden="hidden"/>
@@ -5185,6 +5280,253 @@ index 0000000..0e1d2e6
 +  if (typeof module !== "undefined") module.exports = api;
 +  return Object.freeze(api);
 +})();
+diff --git a/gecko/orbisfox/fixtures/ps4search-downloads.js b/gecko/orbisfox/fixtures/ps4search-downloads.js
+new file mode 100644
+index 0000000..c627d01
+--- /dev/null
++++ b/gecko/orbisfox/fixtures/ps4search-downloads.js
+@@ -0,0 +1,241 @@
++/* PS4Search downloads.
++ *
++ * The shell has no Firefox download manager or file dialog. A top-level page
++ * load whose response is a file (Content-Disposition: attachment, a download
++ * link, or a type Gecko cannot show) is cancelled before it replaces the page
++ * ("http-on-examine-response"), and the same address is fetched again by this
++ * module straight into a file:
++ *   - .pkg files go to /data/pkg, where GoldHEN's Package Installer lists them;
++ *   - everything else goes to /data/PS4Search/Downloads.
++ * Finished downloads are remembered (up to 50) so Library › Downloads can list
++ * and delete them. POST responses and script-made (blob:) files are left to
++ * Gecko.
++ */
++(function (root) {
++  "use strict";
++  const DOWNLOAD_DIR = "/data/PS4Search/Downloads", PKG_DIR = "/data/pkg";
++  const MAX_ITEMS = 50, MAX_ACTIVE = 3, RESERVE = 64 * 1024 * 1024;
++  const DISPOSITION_ATTACHMENT = 1, ABORTED = 0x804b0002;
++  const SHOWN = /^(?:text\/(?:html|plain|xml|css|javascript)|application\/(?:xhtml\+xml|xml|json|javascript|ecmascript|rss\+xml|atom\+xml)|image\/|video\/|audio\/|multipart\/x-mixed-replace)/;
++  const EXTENSIONS = Object.freeze({"application/pdf": ".pdf", "application/zip": ".zip", "application/x-7z-compressed": ".7z",
++    "application/x-rar-compressed": ".rar", "application/vnd.rar": ".rar", "application/gzip": ".gz", "application/x-tar": ".tar",
++    "application/json": ".json", "text/plain": ".txt", "text/csv": ".csv", "application/epub+zip": ".epub"});
++
++  const baseType = type => String(type || "").toLowerCase().split(";")[0].trim();
++  function displayable(type, supported) {
++    if (typeof supported === "function") { try { return !!supported(type); } catch (_) {} }
++    return SHOWN.test(type);
++  }
++  // Whether a finished top-level response is a file to save rather than a page.
++  function wantsDownload({status, method = "GET", disposition = -1, type = "", supported = null}) {
++    if (!(status >= 200 && status < 300) || method !== "GET") return false;
++    if (disposition === DISPOSITION_ATTACHMENT) return true;
++    const kind = baseType(type);
++    // Gecko sniffs responses without a usable type itself.
++    if (!kind || kind === "application/x-unknown-content-type") return false;
++    return !displayable(kind, supported);
++  }
++  function cleanName(name) {
++    let value = String(name || "").replace(/[\x00-\x1f\x7f/\\:*?"<>|]/g, "_").replace(/^[.\s]+/, "").replace(/[.\s]+$/, "");
++    if (value.length > 120) {
++      const dot = value.lastIndexOf("."), ext = dot > 0 && value.length - dot <= 10 ? value.slice(dot) : "";
++      value = value.slice(0, 120 - ext.length).replace(/[.\s]+$/, "") + ext;
++    }
++    return value || "download";
++  }
++  function fileName({dispositionName = "", url = "", type = ""}) {
++    let name = dispositionName;
++    if (!name) {
++      const path = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*([^?#]*)/i.exec(String(url));
++      const leaf = path ? path[1].slice(path[1].lastIndexOf("/") + 1) : "";
++      try { name = decodeURIComponent(leaf); } catch (_) { name = leaf; }
++    }
++    name = cleanName(name);
++    if (!/\.[a-z0-9]{1,8}$/i.test(name) && EXTENSIONS[baseType(type)]) name += EXTENSIONS[baseType(type)];
++    return name;
++  }
++  const folderFor = name => /\.pkg$/i.test(name) ? PKG_DIR : DOWNLOAD_DIR;
++  function uniqueName(name, taken) {
++    if (!taken(name)) return name;
++    const dot = name.lastIndexOf("."), base = dot > 0 ? name.slice(0, dot) : name, ext = dot > 0 ? name.slice(dot) : "";
++    for (let i = 1; i < 1000; ++i) { const next = base + " (" + i + ")" + ext; if (!taken(next)) return next; }
++    throw Error("Too many files with this name");
++  }
++  const owned = path => typeof path === "string" && path.length < 400 && !/\/\.\.?(?:\/|$)/.test(path) &&
++    (path.startsWith(DOWNLOAD_DIR + "/") || path.startsWith(PKG_DIR + "/")) && !path.slice(path.lastIndexOf("/") + 1).startsWith(".");
++
++  class Manager {
++    constructor({io, saved = "[]", save = null, now = () => Date.now(), onChange = () => {}, onFinish = () => {}}) {
++      Object.assign(this, {io, save, now, onChange, onFinish, items: [], revision: 0, nextId: 0});
++      let parsed = [];
++      try { parsed = JSON.parse(saved); } catch (_) {}
++      if (Array.isArray(parsed)) for (const entry of parsed.slice(0, MAX_ITEMS)) {
++        if (!entry || typeof entry.name !== "string" || !owned(entry.path) || typeof entry.url !== "string") continue;
++        let present = false; try { present = io.exists(entry.path); } catch (_) {}
++        if (!present) continue;
++        this.items.push({id: ++this.nextId, name: cleanName(entry.name), path: entry.path, url: entry.url.slice(0, 2048),
++          size: Number(entry.size) || 0, received: Number(entry.size) || 0, time: Number(entry.time) || 0, state: "done", error: ""});
++      }
++    }
++    list() { return this.items.map(({cancel: _cancel, ...item}) => ({...item})); }
++    active() { return this.items.filter(item => item.state === "downloading").length; }
++    start({url, referrer = "", name, size = -1}) {
++      if (!/^https?:\/\//i.test(String(url))) throw Error("Only web files can be downloaded");
++      if (this.active() >= MAX_ACTIVE) throw Error("Three downloads are already running; wait for one to finish");
++      const clean = cleanName(name), folder = folderFor(clean);
++      this.io.ensureDir(folder);
++      if (size > 0 && this.io.freeBytes(folder) - RESERVE < size) throw Error("Not enough free space on the PS4 for this file");
++      const finalName = uniqueName(clean, candidate => this.items.some(item => item.path === folder + "/" + candidate) ||
++        this.io.exists(folder + "/" + candidate) || this.io.exists(folder + "/" + candidate + ".part"));
++      const item = {id: ++this.nextId, name: finalName, path: folder + "/" + finalName, url: String(url).slice(0, 2048),
++        size: size > 0 ? size : 0, received: 0, time: this.now(), state: "downloading", error: ""};
++      const part = item.path + ".part";
++      this.items.unshift(item); this.trim(); this.bump();
++      let shown = 0;
++      const job = this.io.fetchToFile({url: item.url, referrer, path: part, onProgress: (received, total) => {
++        item.received = received; if (total > 0) item.size = total;
++        if (received % (8 * 1024 * 1024) < 65536 && this.io.freeBytes(folder) < RESERVE) throw Error("The PS4 storage is almost full");
++        const time = this.now(); if (time - shown >= 500) { shown = time; this.bump(); }
++      }});
++      item.cancel = job.cancel;
++      Promise.resolve(job.promise).then(() => {
++        if (item.state !== "downloading") throw Error("Cancelled");
++        this.io.move(part, item.path);
++        item.state = "done"; try { item.size = item.received = this.io.size(item.path); } catch (_) {}
++      }).catch(error => {
++        try { this.io.remove(part); } catch (_) {}
++        if (item.state === "downloading") { item.state = "failed"; item.error = String(error && error.message || error).slice(0, 160); }
++      }).then(() => {
++        delete item.cancel; this.persist(); this.bump();
++        try { this.onFinish({...item}); } catch (_) {}
++      });
++      return {...item};
++    }
++    cancel(id) {
++      const item = this.items.find(entry => entry.id === id);
++      if (!item || item.state !== "downloading") return false;
++      item.state = "cancelled"; item.error = "";
++      try { item.cancel?.(); } catch (_) {}
++      this.bump(); return true;
++    }
++    // Removes the entry; a finished file is deleted from the PS4 too.
++    remove(id) {
++      const index = this.items.findIndex(entry => entry.id === id);
++      if (index < 0) return false;
++      const item = this.items[index];
++      if (item.state === "downloading") this.cancel(id);
++      if (item.state === "done") this.io.remove(item.path);
++      this.items.splice(index, 1); this.persist(); this.bump(); return true;
++    }
++    trim() {
++      // The oldest entries go first; the file itself stays on the PS4.
++      while (this.items.length > MAX_ITEMS) {
++        const drop = this.items.findLastIndex(item => item.state !== "downloading");
++        if (drop < 0) break;
++        this.items.splice(drop, 1);
++      }
++    }
++    persist() {
++      if (!this.save) return;
++      const record = this.items.filter(item => item.state === "done").slice(0, MAX_ITEMS)
++        .map(({name, path, size, url, time}) => ({name, path, size, url, time}));
++      try { this.save(JSON.stringify(record)); } catch (_) {}
++    }
++    bump() { ++this.revision; try { this.onChange(); } catch (_) {} }
++  }
++
++  function observe({Cc, Ci, tabFor, supported = null, onDownload, log = () => {}}) {
++    const service = Cc["@mozilla.org/observer-service;1"].getService(Ci.nsIObserverService);
++    const topics = ["http-on-examine-response", "http-on-examine-cached-response", "http-on-examine-merged-response"];
++    const observer = {observe(subject) {
++      let channel;
++      try { channel = subject.QueryInterface(Ci.nsIHttpChannel); } catch (_) { return; }
++      try {
++        const info = channel.loadInfo;
++        if (!info || info.externalContentPolicyType !== Ci.nsIContentPolicy.TYPE_DOCUMENT) return;
++        const tab = tabFor(info); if (!tab) return;
++        let disposition = -1, status = 0, size = -1, dispositionName = "", referrer = "";
++        try { disposition = channel.contentDisposition; } catch (_) {}
++        try { status = channel.responseStatus; } catch (_) {}
++        if (!wantsDownload({status, method: channel.requestMethod, disposition, type: channel.contentType, supported})) return;
++        try { dispositionName = channel.contentDispositionFilename; } catch (_) {}
++        try { size = Number(channel.contentLength); } catch (_) {}
++        try { referrer = channel.referrerInfo?.computedReferrerSpec || ""; } catch (_) {}
++        const url = channel.URI.spec, name = fileName({dispositionName, url, type: channel.contentType});
++        channel.cancel(ABORTED);
++        log("PS4Search downloads: file response turned into a download; no address logged");
++        onDownload({tab, url, referrer, name, size});
++      } catch (error) { log("PS4Search downloads: response check failed: " + String(error).slice(0, 160)); }
++    }};
++    for (const topic of topics) service.addObserver(observer, topic);
++    return () => { for (const topic of topics) try { service.removeObserver(observer, topic); } catch (_) {} };
++  }
++
++  function geckoIO({Cc, Ci, io, ssm}) {
++    const nsFile = path => { const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile); file.initWithPath(path); return file; };
++    const checked = path => { if (!owned(path)) throw Error("Not a PS4Search download path"); return nsFile(path); };
++    return {
++      ensureDir(dir) {
++        if (dir !== DOWNLOAD_DIR && dir !== PKG_DIR) throw Error("Unknown download folder");
++        const folder = nsFile(dir);
++        if (!folder.exists()) folder.create(Ci.nsIFile.DIRECTORY_TYPE, 0o755);
++        if (folder.isSymlink() || !folder.isDirectory()) throw Error("Unsafe download folder");
++      },
++      exists: path => checked(path).exists(),
++      size: path => Number(checked(path).fileSize),
++      freeBytes: dir => { try { return Number(nsFile(dir).diskSpaceAvailable); } catch (_) { return Infinity; } },
++      remove(path) { const file = checked(path); if (file.exists() && file.isFile() && !file.isSymlink()) file.remove(false); },
++      move(from, to) {
++        const file = checked(from), target = checked(to);
++        if (from.slice(0, from.lastIndexOf("/")) !== to.slice(0, to.lastIndexOf("/"))) throw Error("Downloads stay in their folder");
++        if (target.exists()) throw Error("A file with this name already exists");
++        file.moveTo(null, target.leafName);
++      },
++      fetchToFile({url, referrer = "", path, onProgress}) {
++        const target = checked(path), uri = io.newURI(url);
++        if (uri.scheme !== "https" && uri.scheme !== "http") throw Error("Only web files can be downloaded");
++        const channel = io.newChannelFromURI(uri, null, ssm.getSystemPrincipal(), null,
++          Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL, Ci.nsIContentPolicy.TYPE_OTHER);
++        channel.loadFlags |= Ci.nsIRequest.LOAD_BYPASS_CACHE | Ci.nsIRequest.INHIBIT_CACHING;
++        if (referrer) try {
++          const info = Cc["@mozilla.org/referrer-info;1"].createInstance(Ci.nsIReferrerInfo);
++          info.init(Ci.nsIReferrerInfo.STRICT_ORIGIN_WHEN_CROSS_ORIGIN, true, io.newURI(referrer));
++          channel.QueryInterface(Ci.nsIHttpChannel).referrerInfo = info;
++        } catch (_) {}
++        const file = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
++        file.init(target, 0x02 | 0x08 | 0x20, 0o644, 0);
++        const out = Cc["@mozilla.org/network/buffered-output-stream;1"].createInstance(Ci.nsIBufferedOutputStream);
++        out.init(file, 256 * 1024);
++        let received = 0, total = -1, failure = null, closed = false;
++        const close = () => { if (closed) return; closed = true; try { out.close(); } catch (_) {} };
++        const promise = new Promise((resolve, reject) => {
++          channel.asyncOpen({
++            onStartRequest(request) {
++              let code = 0; try { code = request.QueryInterface(Ci.nsIHttpChannel).responseStatus; } catch (_) {}
++              try { total = Number(request.QueryInterface(Ci.nsIChannel).contentLength); } catch (_) {}
++              if (code && (code < 200 || code >= 300)) { failure = Error("The website returned HTTP " + code); request.cancel(ABORTED); }
++            },
++            onDataAvailable(request, input, _offset, count) {
++              if (failure) return;
++              try {
++                for (let left = count; left > 0;) { const written = out.writeFrom(input, left); if (!written) throw Error("Writing the file failed"); left -= written; }
++                received += count; onProgress(received, total);
++              } catch (error) { failure = error; request.cancel(ABORTED); }
++            },
++            onStopRequest(_request, status) {
++              close();
++              if (failure) reject(failure);
++              else if ((status >>> 0) !== 0) reject(Error((status >>> 0) === ABORTED ? "Cancelled" : "Download failed (0x" + (status >>> 0).toString(16) + ")"));
++              else resolve(received);
++            },
++            QueryInterface: ChromeUtils.generateQI(["nsIStreamListener", "nsIRequestObserver"])});
++        });
++        return {promise, cancel: () => { try { channel.cancel(ABORTED); } catch (_) {} }};
++      }
++    };
++  }
++
++  const api = {DOWNLOAD_DIR, PKG_DIR, MAX_ITEMS, MAX_ACTIVE, wantsDownload, fileName, cleanName, folderFor, uniqueName, owned, Manager, observe, geckoIO};
++  if (typeof module === "object" && module.exports) module.exports = api;
++  root.PS4SearchDownloads = api;
++})(typeof globalThis !== "undefined" ? globalThis : this);
 diff --git a/gecko/orbisfox/fixtures/ps4search-eme.js b/gecko/orbisfox/fixtures/ps4search-eme.js
 new file mode 100644
 index 0000000..ecfe9de
@@ -5997,6 +6339,58 @@ index 0000000..dd174a5
 +  return Object.freeze({Governor, observe, RECOVERY_DELAY_MS});
 +})();
 +if (typeof module !== "undefined") module.exports = PS4SearchMemory;
+diff --git a/gecko/orbisfox/fixtures/ps4search-search.js b/gecko/orbisfox/fixtures/ps4search-search.js
+new file mode 100644
+index 0000000..4cab45a
+--- /dev/null
++++ b/gecko/orbisfox/fixtures/ps4search-search.js
+@@ -0,0 +1,46 @@
++/* PS4Search search fallback.
++ *
++ * Google now runs a heavy JavaScript check before it serves results. On the
++ * interpreter-only PS4 engine that check does not finish, so Google sends the
++ * browser to its "unusual traffic" robot-check page (/sorry/), and the
++ * reCAPTCHA there never completes either. When a tab lands on that page, the
++ * same search is run on DuckDuckGo's plain-HTML results (no script needed),
++ * and Google searches go there directly for a week.
++ */
++(function (root) {
++  "use strict";
++  const FALLBACK = "https://html.duckduckgo.com/html/?q=";
++  const GOOGLE_SEARCH = /^https:\/\/www\.google\.com\/search\?q=([^&#]*)/;
++  const REMEMBER_MS = 7 * 24 * 60 * 60 * 1000;
++
++  function param(query, name) {
++    for (const part of String(query).split("&")) {
++      const index = part.indexOf("="), key = index < 0 ? part : part.slice(0, index);
++      if (key !== name) continue;
++      try { return decodeURIComponent(part.slice(index + 1).replace(/\+/g, " ")); } catch (_) { return null; }
++    }
++    return null;
++  }
++  // The search terms behind a Google robot-check page, or null. The page's own
++  // "q" parameter is a token; the search is the "continue" address.
++  function robotCheckQuery(url) {
++    const page = /^https:\/\/(?:www\.)?google\.[a-z.]{2,12}\/sorry\/[^?#]*\?([^#]*)/i.exec(String(url || ""));
++    if (!page) return null;
++    const next = param(page[1], "continue");
++    const search = next && /^https:\/\/(?:www\.)?google\.[a-z.]{2,12}\/search\?([^#]*)/i.exec(next);
++    const terms = search ? param(search[1], "q") : null;
++    return terms && terms.trim() && terms.length <= 512 ? terms : null;
++  }
++  function fallbackURL(terms) { return FALLBACK + encodeURIComponent(terms); }
++  // A Google search address becomes the fallback search; anything else is kept.
++  function route(url) {
++    const match = GOOGLE_SEARCH.exec(String(url || ""));
++    if (!match) return url;
++    try { return fallbackURL(decodeURIComponent(match[1])); } catch (_) { return url; }
++  }
++  const active = (until, now = Date.now()) => Number.isFinite(until) && until > now && until - now <= REMEMBER_MS;
++
++  const api = {FALLBACK, REMEMBER_MS, robotCheckQuery, fallbackURL, route, active};
++  if (typeof module === "object" && module.exports) module.exports = api;
++  root.PS4SearchSearch = api;
++})(typeof globalThis !== "undefined" ? globalThis : this);
 diff --git a/gecko/orbisfox/fixtures/ps4search-tabs.js b/gecko/orbisfox/fixtures/ps4search-tabs.js
 new file mode 100644
 index 0000000..592284e
@@ -6531,7 +6925,7 @@ index 16ad239..25d20be 100755
 +    command = [wrapper] + command
 +os.execvp(command[0], command)
 diff --git a/scripts/package-gecko.py b/scripts/package-gecko.py
-index 642411d..2dfc1cc 100644
+index 642411d..700f279 100644
 --- a/scripts/package-gecko.py
 +++ b/scripts/package-gecko.py
 @@ -24,6 +24,7 @@ COMMON_DIALOG_ATTRIBUTE_SYSTEM = 0x20
@@ -6551,7 +6945,7 @@ index 642411d..2dfc1cc 100644
                    scope='Isolated native-SDK SWGL test; no console, Mesa or binary redistribution certification')
      return result
  
-@@ -321,6 +322,21 @@ def main(argv=None):
+@@ -321,6 +322,24 @@ def main(argv=None):
              (ROOT / 'gecko/orbisfox/fixtures/browser-shell-model.js', 'gecko/chrome/orbisfox/content/browser-shell-model.js'),
              (ROOT / 'gecko/orbisfox/fixtures/browser-shell-model.js', 'assets/browser-shell-model.js'),
              (ROOT / 'gecko/orbisfox/fixtures/browser-shell-host.js', 'assets/browser-shell-host.js'),
@@ -6567,13 +6961,16 @@ index 642411d..2dfc1cc 100644
 +            (ROOT / 'gecko/orbisfox/fixtures/ps4search-eme.js', 'assets/ps4search-eme.js'),
 +            # PS4Search ad/tracker blocker (third-party requests to listed hosts).
 +            (ROOT / 'gecko/orbisfox/fixtures/ps4search-blocker.js', 'assets/ps4search-blocker.js'),
++            # PS4Search downloads and the search fallback for Google's robot check.
++            (ROOT / 'gecko/orbisfox/fixtures/ps4search-downloads.js', 'assets/ps4search-downloads.js'),
++            (ROOT / 'gecko/orbisfox/fixtures/ps4search-search.js', 'assets/ps4search-search.js'),
 +            (UPDATE_CONFIG, 'assets/update-config.json'),
 +            (ROOT / 'assets/media/hls.light.min.js', 'assets/media/hls.light.min.js'),
 +            (ROOT / 'assets/media/dash.mediaplayer.min.js', 'assets/media/dash.mediaplayer.min.js'),
              (ENGINE / 'offline-assets/fonts/NotoSans-Regular.ttf', 'assets/fonts/NotoSans-Regular.ttf'),
              (ENGINE / 'offline-assets/fonts/NotoSansSymbols2-Regular.ttf', 'assets/fonts/NotoSansSymbols2-Regular.ttf'),
              (ENGINE / 'offline-assets/fonts/NotoSansMath-Regular.ttf', 'assets/fonts/NotoSansMath-Regular.ttf'),
-@@ -344,6 +360,8 @@ def main(argv=None):
+@@ -344,6 +363,8 @@ def main(argv=None):
          'ffmpeg-LGPL-2.1.txt': ROOT / '.deps/ffmpeg-9.0.2/COPYING.LGPLv2.1',
          'noto-OFL.txt': ENGINE / 'offline-assets/licenses/noto-OFL.txt',
          'noto-emoji-OFL.txt': ENGINE / 'offline-assets/licenses/noto-emoji-OFL.txt',
@@ -6622,7 +7019,7 @@ index dc35e2c..2e1a4da 100644
    param.userId=static_cast<uint32_t>(user);param.type=self.addressMode_?ORBIS_TYPE_TYPE_URL:ORBIS_TYPE_DEFAULT;
    param.maxTextLength=limit;param.enterLabel=ORBIS_BUTTON_LABEL_GO;
 diff --git a/tests/browser_shell_host_test.js b/tests/browser_shell_host_test.js
-index 0ca815f..ff84275 100644
+index 0ca815f..d8d7d20 100644
 --- a/tests/browser_shell_host_test.js
 +++ b/tests/browser_shell_host_test.js
 @@ -39,12 +39,12 @@ function run({principal=true,failLoad=false,early=false,profileOkay=true,nativeR
@@ -6636,7 +7033,7 @@ index 0ca815f..ff84275 100644
      setBoolPref:(name,value)=>{assert(['privacy.globalprivacycontrol.enabled','privacy.globalprivacycontrol.functionality.enabled'].includes(prefix+name),prefix+name);assert.equal(typeof value,'boolean');boolPrefs[prefix+name]=value;},
 -    getStringPref:name=>{const full=prefix+name;assert(full.startsWith('orbisfox.browser.'),full);return name==='settings'?settingsPrefs:name==='history'?historyPrefs:name==='session'?sessionPrefs:name==='bookmarks'?bookmarkPrefs:assert.fail('unknown pref '+full);},
 -    setStringPref:(name,value)=>{const full=prefix+name;assert(full.startsWith('orbisfox.browser.'),full);if(name==='settings')settingsPrefs=value;else if(name==='history')historyPrefs=value;else if(name==='session')sessionPrefs=value;else if(name==='bookmarks')bookmarkPrefs=value;else assert.fail('unknown pref '+full);}}),
-+    getStringPref:name=>{const full=prefix+name;assert(full.startsWith('orbisfox.browser.'),full);return name==='settings'?settingsPrefs:name==='history'?historyPrefs:name==='session'?sessionPrefs:name==='bookmarks'?bookmarkPrefs:['siteZoom','blockingExceptions'].includes(name)?(ps4searchPrefs[name]??(name==='siteZoom'?'{}':'[]')):assert.fail('unknown pref '+full);},
++    getStringPref:name=>{const full=prefix+name;assert(full.startsWith('orbisfox.browser.'),full);return name==='settings'?settingsPrefs:name==='history'?historyPrefs:name==='session'?sessionPrefs:name==='bookmarks'?bookmarkPrefs:['siteZoom','blockingExceptions','downloads','searchFallbackUntil'].includes(name)?(ps4searchPrefs[name]??({siteZoom:'{}',searchFallbackUntil:'0'}[name]??'[]')):assert.fail('unknown pref '+full);},
 +    setStringPref:(name,value)=>{const full=prefix+name;assert(full.startsWith('orbisfox.browser.'),full);if(name==='settings')settingsPrefs=value;else if(name==='history')historyPrefs=value;else if(name==='session')sessionPrefs=value;else if(name==='bookmarks')bookmarkPrefs=value;else if(['siteZoom','blockingExceptions'].includes(name))ps4searchPrefs[name]=value;else assert.fail('unknown pref '+full);}}),
      savePrefFile(file){assert(file&&file.leaf==='prefs.js','explicit blocking preference destination required');++prefSaves;if(saveFails)throw Error('save failed');}};
    const Cc={'@mozilla.org/file/directory_service;1':{getService:()=>({get:key=>{assert.equal(key,'ProfD');return {clone:()=>({append(name){this.leaf=name;}})};}})},'@mozilla.org/preferences-service;1':{getService:()=>preferenceService},'@mozilla.org/timer;1':{createInstance:()=>timer},'@mozilla.org/referrer-info;1':{createInstance:()=>({init(policy,send,uri){this.policy=policy;this.send=send;this.uri=uri;}})}};

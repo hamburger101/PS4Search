@@ -253,4 +253,39 @@ test("settings: the keyboard choice saves, and Built-in keeps the PS4 keyboard c
   assert(!t.$("keyboard-panel").hidden); assert(!t.opened.some(call => call[0] === "address"));
 });
 
+test("downloads: the menu opens Library › Downloads with progress, Cancel and Delete file", () => {
+  let items = [
+    {id: 2, name: "store.pkg", path: "/data/pkg/store.pkg", size: 4 * 1048576, received: 1048576, state: "downloading", error: ""},
+    {id: 1, name: "notes.zip", path: "/data/PS4Search/Downloads/notes.zip", size: 2048, received: 2048, state: "done", error: ""},
+    {id: 0, name: "big.iso", path: "/data/PS4Search/Downloads/big.iso", size: 0, received: 0, state: "failed", error: "The website returned HTTP 403"}];
+  let revision = 1; const done = [];
+  const t = shell({downloads: () => items, downloadsRevision: () => revision, downloadsAvailable: () => true,
+    cancelDownload: id => { done.push(["cancel", id]); items = items.map(i => i.id === id ? {...i, state: "cancelled"} : i); ++revision; return true; },
+    removeDownload: id => { done.push(["remove", id]); items = items.filter(i => i.id !== id); ++revision; return true; }});
+  t.update("https://files.example/");
+  t.ui.control("menu"); t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "downloads").click();
+  assert(!t.$("library-panel").hidden); assert.equal(t.$("library-title").textContent, "Downloads");
+  assert.equal(t.$("library-downloads").getAttribute("aria-pressed"), "true"); assert.equal(t.$("library-history").getAttribute("aria-pressed"), "false");
+  assert(t.$("library-status").textContent.includes("/data/pkg"));
+  const rows = t.$("library-list").children; assert.equal(rows.length, 3);
+  assert.match(rows[0].textContent, /store.pkg.*25% · 1.0 MB of 4.0 MB/); assert.match(rows[0].textContent, /Cancel/);
+  assert(rows[1].textContent.includes("notes.zip2 KB · /data/PS4Search/Downloads/notes.zip"), rows[1].textContent); assert.match(rows[1].textContent, /Delete file/);
+  assert.match(rows[2].textContent, /Failed: The website returned HTTP 403/); assert.match(rows[2].textContent, /Remove/);
+  rows[0].children[1].click(); assert.deepEqual(done, [["cancel", 2]]);
+  assert.match(t.$("library-list").children[0].textContent, /Cancelled/);
+  t.$("library-list").children[1].children[1].click(); assert.deepEqual(done.at(-1), ["remove", 1]);
+  assert.equal(t.$("library-list").children.length, 2);
+  t.$("library-history").click(); assert.equal(t.$("library-downloads").getAttribute("aria-pressed"), "false");
+});
+
+test("downloads: an empty list says how to download; status messages stay visible for a moment", () => {
+  const t = shell({downloads: () => [], downloadsRevision: () => 0, downloadsAvailable: () => true});
+  t.update("https://files.example/");
+  t.ui.control("menu"); t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "downloads").click();
+  assert.match(t.$("library-status").textContent, /No downloads yet/);
+  t.ui.control("cancel");
+  t.update("https://files.example/", {}, {message: "Downloading store.pkg… (Library › Downloads)"});
+  assert(!t.$("browser-footer").hidden); assert.match(t.$("status").textContent, /Downloading store.pkg/);
+});
+
 console.log(passed + " PS4Search chrome UI tests passed");

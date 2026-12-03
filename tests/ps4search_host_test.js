@@ -7,14 +7,14 @@ const fs = require("node:fs"), vm = require("node:vm"), path = require("node:pat
 const FIXTURES = path.join(__dirname, "..", "engine", "gecko", "orbisfox", "fixtures");
 const HOME = "file:///app0/assets/offline.html";
 
-function harness({settings = "{}", session = "[]", steps, updateIO = null, components = null}) {
+function harness({settings = "{}", session = "[]", steps, updateIO = null, downloadIO = null, components = null}) {
   const calls = [], elements = new Map(), observers = {};
   let tick, actions, selected = "content", maxLive = 0, sessionPrefs = session, settingsPrefs = settings;
   const updates = [];
   const Ci = {nsIEditor: {eNone: 0, eStrip: 0}, nsIDOMWindowUtils: {}, nsITimer: {TYPE_REPEATING_SLACK: 1},
     nsIWebProgress: {NOTIFY_STATE_DOCUMENT: 1, NOTIFY_LOCATION: 2},
     nsIWebProgressListener: {STATE_IS_BROKEN: 1, STATE_IS_SECURE: 2, STATE_IS_DOCUMENT: 4, STATE_START: 8, STATE_STOP: 16, LOCATION_CHANGE_SAME_DOCUMENT: 32},
-    nsIWebNavigation: {STOP_ALL: 1, LOAD_FLAGS_NONE: 0},
+    nsIWebNavigation: {STOP_ALL: 1, LOAD_FLAGS_NONE: 0}, nsIContentPolicy: {TYPE_DOCUMENT: 6}, nsIHttpChannel: "nsIHttpChannel",
     nsIBrowserDOMWindow: {OPEN_CURRENTWINDOW: 1, OPEN_NEWTAB: 3, OPEN_PRINT_BROWSER: 4, OPEN_NEWTAB_BACKGROUND: 5, OPEN_NEWTAB_FOREGROUND: 6, OPEN_NO_REFERRER: 8}};
   const uri = spec => ({spec, scheme: spec.split(":")[0], host: /^https?:/.test(spec) ? new URL(spec).hostname : "", userPass: ""});
   function element(id) {
@@ -73,6 +73,7 @@ function harness({settings = "{}", session = "[]", steps, updateIO = null, compo
     vm.runInContext(fs.readFileSync(path.join(FIXTURES, file.split("/").at(-1)), "utf8"), context);
     // Swap only the Gecko file/network adapter; the Updater and verification are real.
     if (updateIO && file.endsWith("ps4search-update.js")) context.PS4SearchUpdate = {...context.PS4SearchUpdate, geckoIO: () => updateIO};
+    if (downloadIO && file.endsWith("ps4search-downloads.js")) context.PS4SearchDownloads = {...context.PS4SearchDownloads, geckoIO: () => downloadIO};
   };
   vm.runInContext(fs.readFileSync(path.join(FIXTURES, "browser-shell-host.js"), "utf8"), context);
   const live = () => elements.size;
@@ -325,6 +326,52 @@ test("address suggestions come from bookmarks and history", () => {
       const news = t.actions.suggestions("news");
       assert.equal(news[0].url, "https://news.example/"); assert.equal(news[0].kind, "bookmark");
       same(t.actions.suggestions(""), []); same(t.actions.suggestions("?news"), [], "forced searches get no address suggestions");
+    },
+  ]});
+});
+
+test("Google's robot check: the search is repeated on DuckDuckGo, and later Google searches go there for a week", () => {
+  const sorry = "https://www.google.com/sorry/index?continue=" + encodeURIComponent("https://www.google.com/search?q=ps4+games") + "&q=TOKEN";
+  const t = harness({steps: [
+    t => { assert(t.actions.navigate("ps4 games")); },
+    t => { assert.equal(t.calls.filter(c => c[0] === "load").at(-1)[2], "https://www.google.com/search?q=ps4%20games", "Google first, as chosen");
+      t.elements.get("content").nav.loadURI({spec: sorry}); },   // Google redirects to its robot check
+    t => { assert.equal(t.calls.filter(c => c[0] === "load").at(-1)[2], "https://html.duckduckgo.com/html/?q=ps4%20games", "same search on DuckDuckGo"); },
+    t => { assert(t.actions.navigate("ps4 homebrew"));
+      assert.equal(t.calls.filter(c => c[0] === "load").at(-1)[2], "https://html.duckduckgo.com/html/?q=ps4%20homebrew", "remembered: straight to DuckDuckGo");
+      assert(t.actions.navigate("https://www.google.com/maps")); assert.equal(t.calls.filter(c => c[0] === "load").at(-1)[2], "https://www.google.com/maps", "other Google pages still open"); },
+  ]});
+  const until = Number(t.prefs["orbisfox.browser.searchFallbackUntil"]);
+  assert(until > Date.now() && until <= Date.now() + 7 * 24 * 3600 * 1000);
+  const chosen = harness({settings: JSON.stringify({searchEngine: "bing", cursorSpeed: 1}), steps: [t => {
+    t.prefs["orbisfox.browser.searchFallbackUntil"] = String(until);
+    assert(t.actions.navigate("x")); assert.equal(t.calls.filter(c => c[0] === "load").at(-1)[2], "https://www.bing.com/search?q=x", "other engines untouched"); }]});
+  assert(chosen);
+});
+
+test("downloads: a tab's file response becomes a download listed in Library › Downloads", () => {
+  const started = [];
+  const downloadIO = {ensureDir() {}, exists: () => false, size: () => 0, freeBytes: () => 1e12, remove() {}, move() {},
+    fetchToFile(request) { const job = {request, cancelled: false}; started.push(job);
+      return {promise: new Promise(() => {}), cancel() { job.cancelled = true; }}; }};
+  harness({downloadIO, steps: [
+    t => { assert(t.actions.navigate("https://files.example/")); assert(t.actions.downloadsAvailable()); same(t.actions.downloads(), []); },
+    t => {
+      const embedder = t.elements.get("content"), channel = {cancelled: 0, cancel(code) { channel.cancelled = code; }, QueryInterface() { return channel; },
+        loadInfo: {externalContentPolicyType: 6, browsingContext: {top: {embedderElement: embedder}}}, responseStatus: 200, requestMethod: "GET",
+        contentDisposition: 1, contentDispositionFilename: "Homebrew Store.pkg", contentType: "application/octet-stream", contentLength: 5000,
+        URI: {spec: "https://files.example/dl/store.pkg"}};
+      t.observers["http-on-examine-response"].observe(channel);
+      assert.equal(channel.cancelled, 0x804b0002, "the page stays; the file is not shown as a page");
+    },
+    t => {
+      assert.equal(started.length, 1, "download starts on the next tick");
+      assert.equal(started[0].request.path, "/data/pkg/Homebrew Store.pkg.part");
+      const [item] = t.actions.downloads();
+      assert.equal(item.name, "Homebrew Store.pkg"); assert.equal(item.state, "downloading"); assert.equal(item.size, 5000);
+      assert(t.actions.cancelDownload(item.id)); assert(started[0].cancelled);
+      assert.equal(t.actions.downloads()[0].state, "cancelled");
+      assert(t.actions.removeDownload(item.id)); same(t.actions.downloads(), []);
     },
   ]});
 });
