@@ -7,7 +7,7 @@ const fs = require("node:fs"), vm = require("node:vm"), path = require("node:pat
 const FIXTURES = path.join(__dirname, "..", "engine", "gecko", "orbisfox", "fixtures");
 const HOME = "file:///app0/assets/offline.html";
 
-function harness({settings = "{}", session = "[]", steps, updateIO = null, downloadIO = null, components = null}) {
+function harness({settings = "{}", session = "[]", steps, updateIO = null, downloadIO = null, components = null, hostExtras = {}, extraCc = {}}) {
   const calls = [], elements = new Map(), observers = {};
   let tick, actions, selected = "content", maxLive = 0, sessionPrefs = session, settingsPrefs = settings;
   const updates = [];
@@ -52,7 +52,7 @@ function harness({settings = "{}", session = "[]", steps, updateIO = null, downl
   const chrome = {docShell: {domWindow: win}, loadURI() {}};
   const host = {cursorX: 0, cursorY: 0, buttons: 0, nativeNetworkReady: true, framesPresented: 0, scrollX: 0, scrollY: 0, keyboardStatus: 1,
     createChromeBrowser: () => chrome, pumpFrame: () => true, log: text => calls.push(["log", text]), fixtureCheckpoint() {},
-    setPointerInputEnabled() {}, requestExit() {}, closeBrowser() {}, setCursorSpeed() {}, cancelAddressKeyboard() {}};
+    setPointerInputEnabled() {}, requestExit() {}, closeBrowser() {}, setCursorSpeed() {}, cancelAddressKeyboard() {}, ...hostExtras};
   const prefs = {}, branch = prefix => ({
     setIntPref: (n, v) => { prefs[prefix + n] = v; }, setBoolPref: (n, v) => { prefs[prefix + n] = v; },
     setStringPref: (n, v) => { if (n === "session") sessionPrefs = v; else if (n === "settings") settingsPrefs = v; else prefs[prefix + n] = v; },
@@ -64,6 +64,7 @@ function harness({settings = "{}", session = "[]", steps, updateIO = null, downl
     "@mozilla.org/timer;1": {createInstance: () => ({initWithCallback(fn) { tick = fn; }, cancel() {}})},
     "@mozilla.org/observer-service;1": {getService: () => ({addObserver(o, topic) { observers[topic] = o; }, removeObserver() {}})},
     "@mozilla.org/xre/app-info;1": {getService: () => ({platformVersion: "149.0a1"})},
+    ...extraCc,
   };
   const context = vm.createContext({Cc, Ci, host, io: {newURI: uri},
     ssm: {getSystemPrincipal: () => "system", createContentPrincipal: () => "file", createNullPrincipal: () => "null"},
@@ -472,6 +473,56 @@ test("downloads: a tab the site opened only for the file is closed again", () =>
     },
     t => { assert.match(message(t), /Downloading game\.pkg/); },
   ]});
+});
+
+// A fake /data/PS4Search/last-session.json for the crash recorder to read.
+const recordFile = text => ({
+  "@mozilla.org/file/local;1": {createInstance: () => ({initWithPath(p) { this.path = p; }, exists() { return text !== null && this.path === "/data/PS4Search/last-session.json"; },
+    isFile: () => true, get fileSize() { return Buffer.byteLength(text || ""); }})},
+  "@mozilla.org/network/file-input-stream;1": {createInstance: () => ({init() {}})},
+  "@mozilla.org/scriptableinputstream;1": {createInstance: () => ({init() {}, available: () => Buffer.byteLength(text),
+    readBytes: () => Buffer.from(text, "utf8").toString("latin1"), close() {}})},
+});
+
+test("crash recorder: reports an unclean last session, records the page and memory, ends clean", () => {
+  const Memory = require(path.join(FIXTURES, "ps4search-memory.js"));
+  const previous = Memory.sessionRecord({url: "https://games.example/ps4", title: "PS4 games – list", status: "flexible=31457280;direct=104857600;gc=943718400", started: 1, now: 2});
+  const records = [];
+  const message = t => t.rendered.find(tab => tab.id === t.selected)?.message || "";
+  harness({hostExtras: {memoryStatus: "flexible=209715200;direct=2147483648;gc=52428800", recordSession: text => records.push(JSON.parse(text))},
+    extraCc: recordFile(previous), steps: [
+    t => {
+      assert(records.length >= 1, "a record is written as soon as the web is ready");
+      assert.equal(records[0].clean, false);
+      assert.equal(records[0].memory.direct, 2147483648);
+      assert.match(message(t), /did not exit normally.*PS4 games – list \(https:\/\/games\.example\/ps4\).*30 MB flexible, 100 MB direct; script heap 900 MB/);
+      assert(t.calls.some(c => c[0] === "log" && /crash recorder: Last time/.test(c[1])));
+      assert(t.actions.navigate("https://next.example/page"));
+    },
+    t => { // A new page is recorded at once, not only on the 5-second timer.
+      assert.equal(records.at(-1).url, "https://next.example/page");
+      assert.equal(records.at(-1).clean, false);
+      assert.equal(records.at(-1).tabs, 1);
+    },
+  ]});
+  assert.equal(records.at(-1).clean, true, "exiting PS4Search marks the session clean");
+  assert.equal(records.at(-1).url, "https://next.example/page");
+});
+
+test("crash recorder: a clean last session shows nothing, and a failing disk stops recording quietly", () => {
+  const Memory = require(path.join(FIXTURES, "ps4search-memory.js"));
+  let writes = 0;
+  const t = harness({hostExtras: {memoryStatus: "", recordSession: () => { ++writes; throw Error("disk full"); }},
+    extraCc: recordFile(Memory.sessionRecord({url: "https://fine.example/", clean: true})), steps: [
+    t => { assert.doesNotMatch(t.rendered.find(tab => tab.id === t.selected)?.message || "", /did not exit normally/); assert(t.actions.navigate("https://other.example/")); },
+  ]});
+  assert.equal(writes, 1, "after one failure no further writes (and no clean-exit write)");
+  assert(t.calls.some(c => c[0] === "log" && /crash recorder: stopped: Error: disk full/.test(c[1])));
+});
+
+test("crash recorder: stays off when the native host lacks it", () => {
+  const t = harness({steps: [t => { assert(t.actions.navigate("https://plain.example/")); }]});
+  assert(!t.calls.some(c => c[0] === "log" && /crash recorder/.test(c[1])));
 });
 
 (async () => {

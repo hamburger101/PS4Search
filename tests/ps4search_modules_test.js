@@ -148,6 +148,32 @@ test("memory governor drops to one live tab and recovers after a delay", () => {
   assert.equal(governor.limit(10000 + Memory.RECOVERY_DELAY_MS), 1);
 });
 
+test("crash recorder: memory status parses both pools and the script heap, ignoring junk", () => {
+  assert.deepEqual({...Memory.parseStatus("flexible=52428800;direct=1073741824;gc=268435456")},
+    {flexible: 52428800, direct: 1073741824, gc: 268435456});
+  assert.deepEqual({...Memory.parseStatus("flexible=-1;direct=x;evil=5;gc=7")}, {flexible: -1, gc: 7});
+  assert.deepEqual({...Memory.parseStatus(undefined)}, {});
+});
+
+test("crash recorder: an unclean record becomes a one-line notice, a clean one none", () => {
+  const status = "flexible=41943040;direct=157286400;gc=734003200";
+  const crashed = Memory.sessionRecord({url: "https://games.example/ps4", title: "PS4 games", status, tabs: 2, live: 1,
+    pressured: true, started: 1000, now: 9000});
+  const record = JSON.parse(crashed);
+  assert.equal(record.clean, false);
+  assert.equal(record.memory.gc, 734003200);
+  const notice = Memory.crashNotice(crashed);
+  assert.match(notice, /did not exit normally/);
+  assert.match(notice, /PS4 games \(https:\/\/games\.example\/ps4\)/);
+  assert.match(notice, /40 MB flexible, 150 MB direct; script heap 700 MB; low-memory mode was on\./);
+  assert.equal(Memory.crashNotice(Memory.sessionRecord({url: "https://a.example/", status, clean: true})), null);
+  // Unknown memory and a missing page still read sensibly; damaged files are ignored.
+  assert.match(Memory.crashNotice(Memory.sessionRecord({status: "flexible=-1"})), /Page open then: none\. Memory free then: unknown flexible, unknown direct; script heap unknown\./);
+  for (const bad of ["", "{", "null", '{"version":2,"clean":false}', '{"version":1}']) assert.equal(Memory.crashNotice(bad), null, bad);
+  // Long addresses are cut so the record stays far below the native 4096-byte limit.
+  assert(Memory.sessionRecord({url: "https://x.example/" + "a".repeat(9000), title: "t".repeat(900), status}).length < 1600);
+});
+
 const Blocker = require(path.join(fixtures, "ps4search-blocker.js"));
 
 test("blocker: listed hosts match with their subdomains only", () => {

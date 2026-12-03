@@ -70,6 +70,11 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 - **Website mode**: Standard / Desktop sites / Mobile sites. Mobile sites are lighter and faster on PS4.
 - **Tabs kept loaded** setting (1–3), to trade memory for instant switching.
 - Session restore of all 20 tabs, with scroll position and zoom. Only one loads at startup.
+- **Crash recorder** (0.3.5): every 5 seconds and on every page change PS4Search saves the open
+  page, free flexible and direct memory and the script heap size to
+  `/data/PS4Search/last-session.json`, forced to disk so it survives a crash of the whole console.
+  If the last session did not end through PS4Search (a crash, or the app was closed from the PS4
+  menu), the next launch shows that page and those memory figures in the status line.
 - Its own profile (`/data/orbisfox/ps4search-profile`), so it can be installed next to OrbisFox without sharing bookmarks, history or tabs.
 - **Auto-update** (Settings › Updates): checks once a day, downloads signed updates to `/data/pkg` in the background, verifies them, and tells you when one is ready to install.
 - Built-in HLS/DASH playback for plain media elements, and controller video controls in fullscreen.
