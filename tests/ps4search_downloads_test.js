@@ -174,6 +174,56 @@ test("downloads: the response observer cancels file loads of tabs only and hands
   unobserve(); assert.deepEqual(Object.keys(observers), []);
 });
 
+test("downloads: speed is measured over the last few seconds and gives the time left", () => {
+  const samples = [[0, 0]];
+  assert.deepEqual(Downloads.rate(samples, 100, 1000, 10000), {speed: 0, left: -1}, "too early to tell");
+  assert.deepEqual(Downloads.rate(samples, 1000, 1048576, 10 * 1048576), {speed: 1048576, left: 9});
+  for (let t = 1500; t <= 10000; t += 500) Downloads.rate(samples, t, 1048576 + (t - 1000) * 2097, 100 * 1048576);
+  const now = Downloads.rate(samples, 10500, 1048576 + 9500 * 2097, 100 * 1048576);
+  assert(Math.abs(now.speed - 2097000) < 2097 * 5, "recent speed, not the average since the start: " + now.speed);
+  assert(samples.length < 20, "bounded");
+  assert.equal(Downloads.rate([[0, 0]], 2000, 500, 0).left, -1, "unknown size: no time left");
+});
+
+test("downloads: the Gecko adapter saves with the native downloader and reads progress from the file", async () => {
+  const calls = [], files = new Map();
+  const file = path => ({path, initWithPath(p) { this.path = p; }, clone() { return file(this.path); }, exists: () => files.has(path),
+    get fileSize() { return files.get(path) || 0; }, isFile: () => true, isSymlink: () => false, isDirectory: () => true, create() {}, remove() {}});
+  let timerCallback = null, observer = null, channel = null;
+  const Cc = {
+    "@mozilla.org/file/local;1": {createInstance: () => file("")},
+    "@mozilla.org/timer;1": {createInstance: () => ({initWithCallback(fn, delay, type) { calls.push(["timer", delay, type]); timerCallback = fn; }, cancel() { calls.push(["timer-cancel"]); }})},
+    "@mozilla.org/network/downloader;1": {createInstance: () => ({init(...args) { if (args.length !== 2) throw Error("not enough arguments [nsIDownloader.init]"); observer = args[0]; calls.push(["init", args[1].path]); }})},
+    "@mozilla.org/referrer-info;1": {createInstance: () => ({init() {}})}};
+  const Ci = {nsIFile: {DIRECTORY_TYPE: 1}, nsILoadInfo: {SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL: 1}, nsIContentPolicy: {TYPE_OTHER: 1},
+    nsIRequest: {LOAD_BYPASS_CACHE: 1, INHIBIT_CACHING: 2}, nsIHttpChannel: "http", nsITimer: {TYPE_REPEATING_SLACK: 1}, nsIReferrerInfo: {STRICT_ORIGIN_WHEN_CROSS_ORIGIN: 1}};
+  globalThis.ChromeUtils = {generateQI: () => () => {}};
+  const io = {newURI: spec => ({spec, scheme: spec.split(":")[0]}), newChannelFromURI: () => (channel = {loadFlags: 0, contentLength: 3000, responseStatus: 200,
+    QueryInterface() { return channel; }, asyncOpen(listener) { calls.push(["open", listener === downloader()]); }, cancel(code) { calls.push(["cancel", code]); }})};
+  const downloader = () => null;
+  const gecko = Downloads.geckoIO({Cc, Ci, io, ssm: {getSystemPrincipal: () => "system"}});
+  const progress = [];
+  const job = gecko.fetchToFile({url: "https://cdn.example/game.pkg", path: "/data/pkg/game.pkg.part", onProgress: (got, total) => progress.push([got, total])});
+  assert.deepEqual(calls.slice(0, 1), [["init", "/data/pkg/game.pkg.part"]], "the native downloader owns the file");
+  assert(calls.some(call => call[0] === "timer" && call[1] === 500), "progress is polled twice a second, not per network chunk");
+  files.set("/data/pkg/game.pkg.part", 1000); timerCallback(); timerCallback();
+  assert.deepEqual(progress, [[1000, 3000]], "unchanged sizes are not reported again");
+  files.set("/data/pkg/game.pkg.part", 3000);
+  observer.onDownloadComplete(null, channel, 0);
+  assert.equal(await job.promise, 3000); assert.deepEqual(progress.at(-1), [3000, 3000]);
+  // HTTP errors are failures even though the native downloader saved the error page.
+  const failed = gecko.fetchToFile({url: "https://cdn.example/missing.pkg", path: "/data/pkg/missing.pkg.part", onProgress() {}});
+  channel.responseStatus = 404; observer.onDownloadComplete(null, channel, 0);
+  await assert.rejects(failed.promise, /HTTP 404/);
+  // A failing progress check (storage full) cancels the transfer.
+  const full = gecko.fetchToFile({url: "https://cdn.example/big.pkg", path: "/data/pkg/big.pkg.part", onProgress() { throw Error("The PS4 storage is almost full"); }});
+  channel.responseStatus = 200; files.set("/data/pkg/big.pkg.part", 10); timerCallback();
+  assert.deepEqual(calls.at(-1), ["cancel", 0x804b0002]);
+  observer.onDownloadComplete(null, channel, 0x804b0002);
+  await assert.rejects(full.promise, /almost full/);
+  delete globalThis.ChromeUtils;
+});
+
 (async () => {
   for (const [name, body] of tests) { await body(); ++passed; console.log("ok - " + name); }
   console.log(passed + " PS4Search download and search tests passed");

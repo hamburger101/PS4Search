@@ -278,6 +278,44 @@ test("downloads: the menu opens Library › Downloads with progress, Cancel and 
   t.$("library-history").click(); assert.equal(t.$("library-downloads").getAttribute("aria-pressed"), "false");
 });
 
+test("downloads: a toolbar button at the top right shows progress, speed and time left, then Done until opened", () => {
+  let items = [], revision = 0;
+  const t = shell({downloads: () => items, downloadsRevision: () => revision, downloadsAvailable: () => true});
+  const button = t.$("downloads-indicator"), fill = t.$("downloads-indicator-fill");
+  t.update("https://files.example/");
+  assert(button.hidden, "hidden while nothing downloads");
+  items = [{id: 1, name: "game.pkg", path: "/data/pkg/game.pkg", size: 200 * 1048576, received: 50 * 1048576, state: "downloading", error: "", speed: 5 * 1048576, left: 30}];
+  ++revision; t.update("https://files.example/");
+  assert(!button.hidden); assert.equal(button.getAttribute("data-state"), "running");
+  assert.equal(t.$("downloads-indicator-text").textContent, "25% · 5.0 MB/s");
+  assert.equal(fill.style.getPropertyValue("--progress"), "25%");
+  assert.match(button.getAttribute("title"), /game\.pkg: 25% · 5\.0 MB\/s · 30 s left/);
+  // A second download of unknown size: the bar shows activity without a percentage.
+  items = [...items, {id: 2, name: "file.bin", path: "/data/PS4Search/Downloads/file.bin", size: 0, received: 3 * 1048576, state: "downloading", error: "", speed: 1048576, left: -1}];
+  ++revision; t.update("https://files.example/");
+  assert.equal(button.getAttribute("data-state"), "unknown"); assert.equal(t.$("downloads-indicator-text").textContent, "53.0 MB · 6.0 MB/s");
+  assert.match(button.getAttribute("title"), /^2 downloads/);
+  items = items.map(item => ({...item, state: "done", received: item.size || item.received, speed: 0, left: -1}));
+  ++revision; t.update("https://files.example/");
+  assert(!button.hidden); assert.equal(button.getAttribute("data-state"), "done"); assert.equal(t.$("downloads-indicator-text").textContent, "Done");
+  button.click();
+  assert(!t.$("library-panel").hidden, "the button opens Library › Downloads"); assert.equal(t.$("library-title").textContent, "Downloads");
+  assert(button.hidden, "opening Downloads clears the finished state");
+  items = [{id: 3, name: "x.zip", path: "/data/PS4Search/Downloads/x.zip", size: 10, received: 0, state: "downloading", error: "", speed: 0, left: -1}];
+  ++revision; t.update("https://files.example/");
+  items = [{...items[0], state: "failed", error: "The website returned HTTP 403"}];
+  ++revision; t.update("https://files.example/");
+  assert.equal(button.getAttribute("data-state"), "failed"); assert.equal(t.$("downloads-indicator-text").textContent, "Failed");
+});
+
+test("downloads: Library rows show the download speed and time left", () => {
+  const items = [{id: 1, name: "game.pkg", path: "/data/pkg/game.pkg", size: 4 * 1073741824, received: 1073741824, state: "downloading", error: "", speed: 10 * 1048576, left: 307}];
+  const t = shell({downloads: () => items, downloadsRevision: () => 1, downloadsAvailable: () => true});
+  t.update("https://files.example/");
+  t.$("downloads-indicator").click();
+  assert.match(t.$("library-list").children[0].textContent, /25% · 1\.00 GB of 4\.00 GB · 10\.0 MB\/s · 5 min left/);
+});
+
 test("downloads: an empty list says how to download; status messages stay visible for a moment", () => {
   const t = shell({downloads: () => [], downloadsRevision: () => 0, downloadsAvailable: () => true});
   t.update("https://files.example/");

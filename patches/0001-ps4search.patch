@@ -4530,7 +4530,7 @@ index 6320f0c..59fcfe3 100644
 +    resolveAddress, homeAddress, navigationText, sessionURLs, loadError, suggestions});
  })();
 diff --git a/gecko/orbisfox/fixtures/browser-shell-ui.js b/gecko/orbisfox/fixtures/browser-shell-ui.js
-index 459869a..2adeef0 100644
+index 459869a..59943ca 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-ui.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-ui.js
 @@ -20,7 +20,12 @@ function initializeOrbisFoxShell() {
@@ -4564,7 +4564,7 @@ index 459869a..2adeef0 100644
    const empty=list=>{while(list.children.length)list.children[0].remove();};
    const siteButton=(item,id,activate=()=>{if(actions?.navigate(item.url))page();})=>{
      const button=document.createElement("button");button.appendChild(icon(item.url));const title=document.createElement('span');title.textContent=item.title||item.url;button.appendChild(title);button.title=item.url;button.dataset.control=id;button.disabled=!webReady;
-@@ -63,14 +79,65 @@ function initializeOrbisFoxShell() {
+@@ -63,14 +79,96 @@ function initializeOrbisFoxShell() {
        const row=document.createElement("div");row.className="bookmark-row";row.appendChild(siteButton(item,"recent-"+index));list.appendChild(row);
      }
    };
@@ -4604,6 +4604,36 @@ index 459869a..2adeef0 100644
    };
 +  // PS4Search: Library › Downloads lists saved files with progress, Cancel and Delete.
 +  const bytes=value=>!(value>0)?"0 KB":value<1048576?Math.max(1,Math.round(value/1024))+" KB":value<1073741824?(value/1048576).toFixed(1)+" MB":(value/1073741824).toFixed(2)+" GB";
++  const duration=seconds=>seconds<60?Math.max(1,seconds)+" s":seconds<3600?Math.round(seconds/60)+" min":Math.floor(seconds/3600)+" h "+Math.round(seconds%3600/60)+" min";
++  // PS4Search 0.3.4: toolbar download button (top right), as in Chrome and
++  // Firefox: overall percentage, speed and a progress bar while files
++  // download, then Done/Failed until Downloads is opened. Hidden otherwise.
++  let downloadsSeen=new Set(),indicatorRevision=null,indicatorSignature="";
++  const renderDownloadsIndicator=()=>{
++    const button=$("downloads-indicator");if(!button)return;
++    const revision=actions?.downloadsRevision?.()??-1;if(revision===indicatorRevision)return;indicatorRevision=revision;
++    const items=actions?.downloads?.()||[],running=items.filter(item=>item.state==="downloading");
++    for(const item of running)downloadsSeen.add(item.id);
++    let state="idle",label="",progress=0,title="Downloads";
++    if(running.length){
++      const known=running.every(item=>item.size>0),received=running.reduce((sum,item)=>sum+item.received,0);
++      const size=running.reduce((sum,item)=>sum+(item.size||0),0),speed=running.reduce((sum,item)=>sum+(item.speed||0),0);
++      progress=known&&size>0?Math.min(100,Math.floor(received*100/size)):0;state=known?"running":"unknown";
++      label=(known?progress+"%":bytes(received))+(speed>0?" · "+bytes(speed)+"/s":"");
++      const left=known&&speed>0?Math.ceil(Math.max(0,size-received)/speed):-1;
++      title=(running.length===1?running[0].name:running.length+" downloads")+": "+label+(left>=0?" · "+duration(left)+" left":"")+". Open Downloads";
++    }else{
++      const finished=items.filter(item=>downloadsSeen.has(item.id));
++      if(finished.some(item=>item.state==="failed")){state="failed";label="Failed";title="A download failed. Open Downloads";}
++      else if(finished.some(item=>item.state==="done")){state="done";label="Done";title="Download finished. Open Downloads";}
++      else downloadsSeen.clear();
++    }
++    const signature=state+"|"+label+"|"+progress+"|"+title;if(signature===indicatorSignature)return;indicatorSignature=signature;
++    property(button,"hidden",state==="idle");attribute(button,"data-state",state);
++    attribute(button,"title",title);attribute(button,"aria-label",title);
++    text($("downloads-indicator-text"),label);
++    $("downloads-indicator-fill").style.setProperty("--progress",progress+"%");
++  };
 +  const rebuildDownloads=()=>{
 +    const items=actions?.downloads?.()||[],available=actions?.downloadsAvailable?.()!==false;
 +    text($("library-title"),"Downloads");$("clear-history").hidden=true;
@@ -4615,7 +4645,8 @@ index 459869a..2adeef0 100644
 +      const row=document.createElement("div");row.className="library-row";row.dataset.state=item.state;
 +      const label=document.createElement("div");label.className="library-link";
 +      const title=document.createElement("span"),detail=document.createElement("span");title.textContent=item.name;detail.className="library-url";
-+      detail.textContent=item.state==="downloading"?(item.size>0?Math.floor(item.received*100/item.size)+"% · "+bytes(item.received)+" of "+bytes(item.size):bytes(item.received)+" so far"):
++      detail.textContent=item.state==="downloading"?(item.size>0?Math.floor(item.received*100/item.size)+"% · "+bytes(item.received)+" of "+bytes(item.size):bytes(item.received)+" so far")+
++          (item.speed>0?" · "+bytes(item.speed)+"/s":"")+(item.left>=0?" · "+duration(item.left)+" left":""):
 +        item.state==="done"?bytes(item.size)+" · "+item.path:item.state==="failed"?"Failed: "+item.error:"Cancelled";
 +      label.appendChild(title);label.appendChild(detail);row.appendChild(label);
 +      const refresh=()=>{librarySignature=null;renderLibrary();};
@@ -4631,7 +4662,7 @@ index 459869a..2adeef0 100644
      const isHistory=libraryMode==="history",isClosed=libraryMode==="closed-tabs";
      const items=isClosed?actions?.closedTabs?.()||[]:isHistory?historyItems:bookmarkItems;
      text($("library-title"),isClosed?"Recently closed tabs":isHistory?"Browsing history":"Bookmarks");
-@@ -107,15 +174,42 @@ function initializeOrbisFoxShell() {
+@@ -107,15 +205,42 @@ function initializeOrbisFoxShell() {
      const controls=kind==='controls';$('settings-general').hidden=controls;$('settings-controls').hidden=!controls;
      attribute($('settings-general-tab'),'aria-selected',String(!controls));attribute($('settings-controls-tab'),'aria-selected',String(controls));
    };
@@ -4675,7 +4706,7 @@ index 459869a..2adeef0 100644
      const confirming=Date.now()<clearConfirmUntil;attribute($("clear-site-data"),"data-confirm",String(confirming));
      text($("clear-site-data"),confirming?"Press again to clear all cookies and site data":"Clear cookies and site data…");
      for(const scheme of ['system','light','dark'])attribute($('color-'+scheme),'aria-pressed',String((settings.colorScheme||'system')===scheme));
-@@ -124,28 +218,38 @@ function initializeOrbisFoxShell() {
+@@ -124,28 +249,38 @@ function initializeOrbisFoxShell() {
      rangeVisual('cursor-speed',settings.cursorSpeed*100);rangeVisual('default-zoom',settings.defaultZoom||100);
      attribute($('diagnostics-toggle'),'aria-checked',String(settings.diagnostics===true));
      text($('diagnostics-toggle'),'Save diagnostic logs: '+(settings.diagnostics===true?'On':'Off'));
@@ -4719,7 +4750,7 @@ index 459869a..2adeef0 100644
    const focus=e=>{focused?.removeAttribute("data-focused");focused=e;if(e){setPointer(false);e.setAttribute("data-focused","true");e.focus();}};
    const closePanels=()=>{for(const id of panels)$(id).hidden=true;attribute($("site-identity"),"aria-expanded","false");clearConfirmUntil=0;};
    const page=()=>{closePanels();if(latest)$("address").value=latest.location===OrbisFoxShellModel.HOME?"":latest.location;focused?.removeAttribute("data-focused");focused=null;setPointer(true);api.contentElement().focus();};
-@@ -158,8 +262,24 @@ function initializeOrbisFoxShell() {
+@@ -158,8 +293,24 @@ function initializeOrbisFoxShell() {
      [...(symbols?'-.:/?@&#%':shift?'ZXCVBNM.-':'zxcvbnm.-')],
      ['Shift',symbols?'ABC':'Symbols','Space','Delete','←','→','Clear','Enter','Done','Close']
    ];
@@ -4745,7 +4776,7 @@ index 459869a..2adeef0 100644
    const renderKeyboard=()=>{
      empty($('keyboard-keys'));keyRows.length=0;
      for(const row of keyboardRows()){
-@@ -172,6 +292,7 @@ function initializeOrbisFoxShell() {
+@@ -172,6 +323,7 @@ function initializeOrbisFoxShell() {
    };
    const closeKeyboard=()=>{
      if(!keyboard)return;keyboard=null;$('keyboard-draft').value='';$('keyboard-password').value='';$('keyboard-panel').hidden=true;empty($('keyboard-keys'));keyRows.length=0;
@@ -4753,7 +4784,7 @@ index 459869a..2adeef0 100644
      nativeEditing=false;actions?.keyboardActive?.(false);
    };
    const applyDraft=()=>{
-@@ -183,6 +304,7 @@ function initializeOrbisFoxShell() {
+@@ -183,6 +335,7 @@ function initializeOrbisFoxShell() {
      }else if(editing==='address')$('address').value=draft.value;
      else if(editing==='search')$('home-search').value=draft.value;
      else $('find-text').value=draft.value;
@@ -4761,7 +4792,7 @@ index 459869a..2adeef0 100644
      draft.focus();
    };
    // shortcut: code-point movement, not full grapheme/IME composition; extend with multilingual input.
-@@ -211,15 +333,24 @@ function initializeOrbisFoxShell() {
+@@ -211,15 +364,24 @@ function initializeOrbisFoxShell() {
      if(length>keyboard.limit&&length>=value.length)return;
      draft.value=value.slice(0,start)+insert+value.slice(end);draft.setSelectionRange(start+insert.length,start+insert.length);applyDraft();
    };
@@ -4787,12 +4818,15 @@ index 459869a..2adeef0 100644
      draft.setSelectionRange(options.start??0,options.end??value.length);
    };
    for(const id of ['keyboard-draft','keyboard-password'])$(id).addEventListener('input',()=>applyDraft());
-@@ -245,13 +376,17 @@ function initializeOrbisFoxShell() {
+@@ -245,13 +407,20 @@ function initializeOrbisFoxShell() {
      if(!actions||nativeEditing)return;
      if(name==="fullscreen"){closePanels();setFullscreen(!fullscreen);page();}
      else if(name==="bookmark"){actions.toggleBookmark?.();renderBookmarks();}
 -    else if(name==="bookmarks"||name==="history"||name==="closed-tabs")showLibrary(name);
-+    else if(name==="bookmarks"||name==="history"||name==="closed-tabs"||name==="downloads")showLibrary(name);
++    else if(name==="bookmarks"||name==="history"||name==="closed-tabs"||name==="downloads"){
++      // Opening Downloads acknowledges finished downloads on the toolbar button.
++      if(name==="downloads"){for(const item of actions?.downloads?.()||[])if(item.state!=="downloading")downloadsSeen.delete(item.id);indicatorRevision=null;renderDownloadsIndicator();}
++      showLibrary(name);}
      else if(name==="site-info")showSiteInfo();
      else if(name==="home-current"){if(/^https?:\/\//i.test(latest?.location||""))saveSettings({homePage:latest.location});}
      else if(name==="home-default")saveSettings({homePage:""});
@@ -4806,7 +4840,7 @@ index 459869a..2adeef0 100644
      else if(name==="clear-site-data"){
        // Irreversible: require a second press within five seconds.
        if(Date.now()>=clearConfirmUntil){clearConfirmUntil=Date.now()+5000;renderSettings();text($("settings-status"),"This signs you out of websites. Press again to confirm.");return;}
-@@ -289,6 +424,13 @@ function initializeOrbisFoxShell() {
+@@ -289,6 +458,13 @@ function initializeOrbisFoxShell() {
      else if(name==="diagnostics"){closePanels();$("diagnostic-panel").hidden=false;focus(visibleControls()[0]);}
      else if(name==="exit")actions.exit();
      else if(name==="new-tab"){if(actions.newTab())page();}
@@ -4820,7 +4854,7 @@ index 459869a..2adeef0 100644
      else if(name==="close-tab"){actions.closeTab();page();}
      else if(name==="home"&&actions.navigate("home"))page();
    };
-@@ -319,13 +461,13 @@ function initializeOrbisFoxShell() {
+@@ -319,13 +495,13 @@ function initializeOrbisFoxShell() {
      bind(callbacks){if(actions)throw new Error("Shell already bound");actions=callbacks;},
      setContentFullscreen(enabled,origin=''){
        if(enabled){closePanels();setFullscreen(true);page();fullscreenNoticeUntil=Date.now()+5000;
@@ -4836,7 +4870,7 @@ index 459869a..2adeef0 100644
        const e=document.createElementNS("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul","browser");
        e.id=id;e.hidden=true;e.setAttribute("type","content");e.setAttribute("flex","1");if(openWindowInfo)e.openWindowInfo=openWindowInfo;
        $("content-deck").appendChild(e);contents.set(id,e);return e;
-@@ -337,6 +479,9 @@ function initializeOrbisFoxShell() {
+@@ -337,6 +513,9 @@ function initializeOrbisFoxShell() {
      removeContent(id){if(!contents.has(id))return;const e=contents.get(id);e.remove();contents.delete(id);},
      renderTabs(tabs,active){
        selected=active;const alive=new Set(tabs.map(t=>t.id));
@@ -4846,7 +4880,7 @@ index 459869a..2adeef0 100644
        for(const [id,label] of labels)if(!alive.has(id)){label.container.remove();labels.delete(id);}
        for(const tab of tabs){
          let label=labels.get(tab.id);
-@@ -355,14 +500,16 @@ function initializeOrbisFoxShell() {
+@@ -355,14 +534,16 @@ function initializeOrbisFoxShell() {
              container.appendChild(button);container.appendChild(close);$("tab-buttons").appendChild(container);label={container,button,title,dot,close};
            }labels.set(tab.id,label);
          }
@@ -4864,7 +4898,7 @@ index 459869a..2adeef0 100644
        const add=(element,code)=>{if(!element?.getBoundingClientRect)return;const r=element.getBoundingClientRect();
          const x=Math.round(r.left),y=Math.round(r.top),w=Math.round(r.width),h=Math.round(r.height);
          if(!element.hidden&&element.getClientRects().length&&x>=0&&y>=0&&w>0&&h>0&&x+w<=1280&&(code>=43?y>=650&&y+h<=720:y+h<=104))controls.push([code,x,y,w,h,element.disabled?0:1].join(',')+';');};
-@@ -374,8 +521,9 @@ function initializeOrbisFoxShell() {
+@@ -374,8 +555,9 @@ function initializeOrbisFoxShell() {
      nativeCommand(wire){
        if(typeof wire!=='string'||nativeEditing)return false;const match=/^(\d{1,2}):([a-z0-9-]*)$/.exec(wire);if(!match)return false;
        const code=Number(match[1]),target=match[2];
@@ -4876,7 +4910,7 @@ index 459869a..2adeef0 100644
        else if(code===1)actions.back();else if(code===2)actions.forward();else if(code===3)actions.reload();
        else if(code===4){actions.navigate('home');page();}else if(code===5)edit();else if(code===7)command('bookmark');else if(code===8){if(!actions.newTab())return false;page();}
        else if(code>=30&&code<=34)command(['fullscreen','bookmark','bookmarks','history','settings'][code-30]);else if(code===36)command('exit');else if(code===37)command('closed-tabs');else if(code===9)command('site-info');else if(code===38)command('find');else if(code===39)command('zoom-out');else if(code===40)command('zoom-in');else if(code===41)command('zoom-reset');else if(code===42)escape();else if(code>=43&&code<=46)command(['find-edit','find-previous','find-next','find-close'][code-43]);else return false;
-@@ -389,21 +537,33 @@ function initializeOrbisFoxShell() {
+@@ -389,21 +571,33 @@ function initializeOrbisFoxShell() {
      },
      isEditing(){return nativeEditing;},
      editText(text,options={}){edit("text",text,options);},
@@ -4916,7 +4950,7 @@ index 459869a..2adeef0 100644
              keyRow=(keyRow+(name==='up'?-1:1)+keyRows.length)%keyRows.length;keyColumn=Math.min(keyColumn,keyRows[keyRow].length-1);
            }else keyColumn=(keyColumn+(name==='left'?-1:1)+keyRows[keyRow].length)%keyRows[keyRow].length;
            selectKey();
-@@ -411,6 +571,10 @@ function initializeOrbisFoxShell() {
+@@ -411,6 +605,10 @@ function initializeOrbisFoxShell() {
          return;
        }
        if(nativeEditing)return;
@@ -4927,7 +4961,12 @@ index 459869a..2adeef0 100644
        if(["left","right","up","down"].includes(name)){
          if(focused===$("default-zoom")&&(name==="left"||name==="right")){saveSettings({defaultZoom:Math.max(50,Math.min(200,Number(focused.value)+(name==='left'?-10:10)))});return;}
          if(focused===$("cursor-speed")&&(name==="left"||name==="right")){
-@@ -432,6 +596,12 @@ function initializeOrbisFoxShell() {
+@@ -428,10 +626,16 @@ function initializeOrbisFoxShell() {
+       property($("home-go"),'disabled',!gates.web);property($("home-search"),'disabled',!gates.web);
+       property($("bookmark-button"),'disabled',!gates.bookmarksAvailable||!/^https?:\/\//i.test(state.location));
+       if(webReady!==!!gates.web){webReady=!!gates.web;for(const list of [$("bookmark-list"),$("recent-list")])for(const button of list.querySelectorAll("button"))button.disabled=!webReady;}
+-      renderBookmarks();renderHistory();renderLibrary();
++      renderBookmarks();renderHistory();renderLibrary();renderDownloadsIndicator();
        const revision=actions?.faviconRevision?.()??0;if(revision!==lastIconRevision){lastIconRevision=revision;for(const image of document.querySelectorAll('.site-icon'))setIcon(image,image.dataset.site);}
        const bookmarked=bookmarkItems.some(item=>item.url===state.location);attribute($("bookmark-button"),'aria-pressed',String(bookmarked));attribute($("bookmark-button"),'aria-label',bookmarked?'Remove this bookmark':'Bookmark this page');property($("bookmark-button"),'title',bookmarked?'Remove this bookmark':'Bookmark this page');
        text($("zoom-value"),(actions.zoomValue?.()||100)+'%');
@@ -4940,7 +4979,7 @@ index 459869a..2adeef0 100644
        property($("back"),'disabled',!state.canBack);property($("forward"),'disabled',!state.canForward);
        if($("reload").dataset.busy!==String(!!state.busy))$("reload").dataset.busy=String(!!state.busy);property($("reload"),'title',state.busy?"Stop":"Reload");attribute($("reload"),"aria-label",state.busy?"Stop":"Reload");
        if(!api.isEditing()&&document.activeElement!==$("address"))property($("address"),'value',homeVisible?"":state.location);
-@@ -439,7 +609,9 @@ function initializeOrbisFoxShell() {
+@@ -439,7 +643,9 @@ function initializeOrbisFoxShell() {
        const security=homeVisible?"local":typeof state.security==="string"?state.security:state.location.startsWith("http:")?"insecure":state.location.startsWith("https:")?"":"local";
        attribute($("site-identity"),"data-security",security);text($("security"),SECURITY_LABELS[security]??"");
        attribute($("site-identity"),"aria-label",security==="secure"?"Secure connection — site information":security==="insecure"||security==="broken"?"Connection not secure — site information":"Site information");
@@ -4951,7 +4990,7 @@ index 459869a..2adeef0 100644
        if(!$("fullscreen-notice").hidden&&Date.now()>=fullscreenNoticeUntil){$("fullscreen-notice").hidePopover?.();$("fullscreen-notice").hidden=true;}
        property($("browser-footer"),'hidden',fullscreen||!(state.busy||state.error||Date.now()<statusUntil));text($("status"),state.message);if($("status").dataset.error!==String(!!state.error))$("status").dataset.error=String(!!state.error);
        text($("diagnostic-text"),diagnostics);
-@@ -448,6 +620,14 @@ function initializeOrbisFoxShell() {
+@@ -448,6 +654,14 @@ function initializeOrbisFoxShell() {
        // Gecko reports only after every cleaner settles; never leave the user guessing.
        if(clearPendingSince&&Date.now()-clearPendingSince>60000){clearPendingSince=0;text($("settings-status"),"Clearing is taking longer than expected. You can keep browsing.");}
      },
@@ -4967,10 +5006,10 @@ index 459869a..2adeef0 100644
    });
    window.OrbisFoxShell=api;
 diff --git a/gecko/orbisfox/fixtures/browser.css b/gecko/orbisfox/fixtures/browser.css
-index 7289a4d..74a04d9 100644
+index 7289a4d..6e563b7 100644
 --- a/gecko/orbisfox/fixtures/browser.css
 +++ b/gecko/orbisfox/fixtures/browser.css
-@@ -11,3 +11,36 @@ body[data-fullscreen='true']>header,body[data-fullscreen='true']>footer{display:
+@@ -11,3 +11,49 @@ body[data-fullscreen='true']>header,body[data-fullscreen='true']>footer{display:
  #keyboard-panel{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-end;justify-content:center;padding:20px;border:0;border-radius:0;background:#0006;box-shadow:none}#keyboard-panel[hidden],.keyboard-input[hidden]{display:none}#keyboard-card{width:1080px;max-width:100%;max-height:100%;overflow:auto;box-sizing:border-box;padding:20px;background:#171f30;border:1px solid #64728b;border-radius:12px;box-shadow:0 8px 30px #000a}#keyboard-card h2{margin:0 0 10px}.keyboard-input{display:block;box-sizing:border-box;width:100%;height:62px;resize:none;padding:8px 12px;margin-bottom:14px;border:1px solid #64728b;border-radius:7px;background:#111722;color:#fff;font:20px 'Noto Sans',sans-serif}.keyboard-row{display:flex;gap:8px;justify-content:center;margin:8px 0}.keyboard-row button{flex:1;min-width:0;min-height:44px;padding:5px 3px;border:1px solid #536078;background:#28354b}.keyboard-row button[data-focused='true']{background:#57422f;border-color:#ff963c}#keyboard-note,.keyboard-help{font-size:14px;color:#b7c5dc;margin:10px 0 0}
  #site-panel{left:180px;top:105px;width:480px}#site-host{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#site-connection{margin:0 0 8px}#site-connection[data-security='secure']{color:#7fe0a0}#site-connection[data-security='insecure'],#site-connection[data-security='broken']{color:#ffad78}#site-issuer:empty{display:none}
  .library-action{flex:none;border:1px solid #536078}.engine-options+.diagnostics-row,.diagnostics-row+.diagnostics-row{margin-top:12px}#restore-session[aria-checked='true'],#gpc-toggle[aria-checked='true']{border-color:#00ddff;background:#24434b}#restore-session,#gpc-toggle,#clear-site-data{border:1px solid #536078}#clear-site-data[data-confirm='true']{border-color:#ffad78;background:#4b2f24}.engine-options{flex-wrap:wrap}#home-page-value{color:#e9edf5;word-break:break-all}
@@ -5007,8 +5046,21 @@ index 7289a4d..74a04d9 100644
 +#site-blocking{margin:10px 0 6px}
 +#site-blocking-toggle{margin:0 8px 8px 0}
 +#content-blocking[aria-checked='true']{border-color:#5fb27a}
++/* PS4Search: toolbar download button with a progress bar, as in Chrome and Firefox. */
++#downloads-indicator{position:relative;gap:7px;padding:5px 10px 9px}
++#downloads-indicator[hidden]{display:none}
++#downloads-indicator-text{font-size:13px;color:#cfd8e8;white-space:nowrap;font-variant-numeric:tabular-nums}
++#downloads-indicator-bar{position:absolute;left:8px;right:8px;bottom:4px;height:4px;border-radius:2px;background:#ffffff26;overflow:hidden}
++#downloads-indicator-fill{display:block;height:100%;width:var(--progress,0%);background:#4fa3ff;border-radius:2px}
++/* Unknown size: a steady dim bar, no animation (every chrome repaint costs CPU here). */
++#downloads-indicator[data-state="unknown"] #downloads-indicator-fill{width:100%;background:#4fa3ff66}
++#downloads-indicator .downloads-done{display:none}
++#downloads-indicator[data-state="done"] .downloads-arrow{display:none}
++#downloads-indicator[data-state="done"] .downloads-done{display:block;stroke:#5fd28a}
++#downloads-indicator[data-state="done"] #downloads-indicator-bar,#downloads-indicator[data-state="failed"] #downloads-indicator-bar{display:none}
++#downloads-indicator[data-state="failed"] .downloads-arrow{stroke:#ff8a6a}
 diff --git a/gecko/orbisfox/fixtures/browser.xhtml b/gecko/orbisfox/fixtures/browser.xhtml
-index bea3dce..3840675 100644
+index bea3dce..2334e8e 100644
 --- a/gecko/orbisfox/fixtures/browser.xhtml
 +++ b/gecko/orbisfox/fixtures/browser.xhtml
 @@ -1,17 +1,19 @@
@@ -5034,7 +5086,11 @@ index bea3dce..3840675 100644
        <span class="spacer"></span>
      </div>
      <nav aria-label="Navigation">
-@@ -24,18 +26,24 @@
+@@ -21,21 +23,28 @@
+       <button id="home" data-control="home" title="Home" aria-label="Home"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8M5 10v11h5v-7h4v7h5V10"/></svg></button>
+       <div id="address-wrap"><button id="site-identity" data-control="site-identity" data-command="site-info" data-security="local" title="Site information" aria-label="Site information" aria-haspopup="dialog" aria-expanded="false"><svg xmlns="http://www.w3.org/2000/svg" class="icon identity-secure" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z"/></svg><svg xmlns="http://www.w3.org/2000/svg" class="icon identity-insecure" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 9.6-2M6 11h12v9H6zM4 4l16 16"/></svg><svg xmlns="http://www.w3.org/2000/svg" class="icon identity-local" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg><span id="security"></span></button><input id="address" data-control="address" aria-label="Address" maxlength="2048" spellcheck="false" autocomplete="off" value="" placeholder="Search or enter a website"/></div>
+       <button id="bookmark-button" data-control="bookmark" data-command="bookmark" title="Bookmark this page" aria-label="Bookmark this page" aria-pressed="false"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.8 5.8 6.4.9-4.6 4.5 1.1 6.4L12 17.6 6.3 20.6l1.1-6.4-4.6-4.5 6.4-.9Z"/></svg></button>
++      <button id="downloads-indicator" data-control="downloads-indicator" data-command="downloads" data-state="idle" title="Downloads" aria-label="Downloads" hidden="hidden"><svg xmlns="http://www.w3.org/2000/svg" class="icon downloads-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg><svg xmlns="http://www.w3.org/2000/svg" class="icon downloads-done" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span id="downloads-indicator-text"></span><span id="downloads-indicator-bar" aria-hidden="true"><span id="downloads-indicator-fill"></span></span></button>
        <button id="menu-button" data-control="menu" title="Browser menu" aria-label="Browser menu"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
      </nav>
    </header>
@@ -5063,7 +5119,7 @@ index bea3dce..3840675 100644
    </main>
    <div id="find-bar" hidden="hidden" role="search" aria-label="Find in page">
      <button id="find-close" data-control="find-close" data-command="find-close" aria-label="Close find bar" title="Close · Circle / Escape"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-@@ -47,42 +55,52 @@
+@@ -47,42 +56,52 @@
    <div id="fullscreen-notice" popover="manual" role="status" hidden="hidden"></div>
    <div id="browser-footer" class="status-popup" hidden="hidden"><span id="status" role="status"></span></div><span id="focus-hint" hidden="hidden"></span>
    <section id="menu-panel" hidden="hidden" aria-label="Browser menu">
@@ -5122,7 +5178,7 @@ index bea3dce..3840675 100644
      <button data-control="site-close" data-command="page">Close</button>
    </section>
    <section id="diagnostic-panel" hidden="hidden" aria-label="Diagnostics">
-@@ -94,9 +112,10 @@
+@@ -94,9 +113,10 @@
        <h2 id="keyboard-title">Address / search</h2>
        <textarea id="keyboard-draft" class="keyboard-input" rows="2" maxlength="512" spellcheck="false" autocomplete="off" aria-label="Text to edit"></textarea>
        <input id="keyboard-password" class="keyboard-input" type="password" maxlength="512" autocomplete="off" aria-label="Password to edit" hidden="hidden"/>
@@ -5513,10 +5569,10 @@ index 0000000..0b545e1
 +})();
 diff --git a/gecko/orbisfox/fixtures/ps4search-downloads.js b/gecko/orbisfox/fixtures/ps4search-downloads.js
 new file mode 100644
-index 0000000..0659d3f
+index 0000000..0adbc0c
 --- /dev/null
 +++ b/gecko/orbisfox/fixtures/ps4search-downloads.js
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,270 @@
 +/* PS4Search downloads.
 + *
 + * The shell has no Firefox download manager or file dialog. A top-level page
@@ -5589,6 +5645,18 @@ index 0000000..0659d3f
 +    for (let i = 1; i < 1000; ++i) { const next = base + " (" + i + ")" + ext; if (!taken(next)) return next; }
 +    throw Error("Too many files with this name");
 +  }
++  // Speed over the last few seconds (bytes on disk / elapsed time), as browsers
++  // show it, and the time left at that speed. `samples` is [[time, bytes]].
++  const SPEED_WINDOW_MS = 4000;
++  function rate(samples, time, received, size) {
++    samples.push([time, received]);
++    while (samples.length > 2 && time - samples[1][0] >= SPEED_WINDOW_MS) samples.shift();
++    if (samples.length > 40) samples.splice(1, samples.length - 40);
++    const [startTime, startBytes] = samples[0], elapsed = time - startTime;
++    const speed = elapsed >= 250 ? Math.max(0, Math.round((received - startBytes) * 1000 / elapsed)) : 0;
++    const left = size > received && speed > 0 ? Math.ceil((size - received) / speed) : -1;
++    return {speed, left};
++  }
 +  const owned = path => typeof path === "string" && path.length < 400 && !/\/\.\.?(?:\/|$)/.test(path) &&
 +    (path.startsWith(DOWNLOAD_DIR + "/") || path.startsWith(PKG_DIR + "/")) && !path.slice(path.lastIndexOf("/") + 1).startsWith(".");
 +
@@ -5602,7 +5670,7 @@ index 0000000..0659d3f
 +        let present = false; try { present = io.exists(entry.path); } catch (_) {}
 +        if (!present) continue;
 +        this.items.push({id: ++this.nextId, name: cleanName(entry.name), path: entry.path, url: entry.url.slice(0, 2048),
-+          size: Number(entry.size) || 0, received: Number(entry.size) || 0, time: Number(entry.time) || 0, state: "done", error: ""});
++          size: Number(entry.size) || 0, received: Number(entry.size) || 0, time: Number(entry.time) || 0, state: "done", error: "", speed: 0, left: -1});
 +      }
 +    }
 +    list() { return this.items.map(({cancel: _cancel, ...item}) => ({...item})); }
@@ -5616,20 +5684,23 @@ index 0000000..0659d3f
 +      const finalName = uniqueName(clean, candidate => this.items.some(item => item.path === folder + "/" + candidate) ||
 +        this.io.exists(folder + "/" + candidate) || this.io.exists(folder + "/" + candidate + ".part"));
 +      const item = {id: ++this.nextId, name: finalName, path: folder + "/" + finalName, url: String(url).slice(0, 2048),
-+        size: size > 0 ? size : 0, received: 0, time: this.now(), state: "downloading", error: ""};
++        size: size > 0 ? size : 0, received: 0, time: this.now(), state: "downloading", error: "", speed: 0, left: -1};
 +      const part = item.path + ".part";
 +      this.items.unshift(item); this.trim(); this.bump();
 +      let shown = 0;
++      const samples = [[item.time, 0]];
 +      const job = this.io.fetchToFile({url: item.url, referrer, path: part, onProgress: (received, total) => {
 +        item.received = received; if (total > 0) item.size = total;
-+        if (received % (8 * 1024 * 1024) < 65536 && this.io.freeBytes(folder) < RESERVE) throw Error("The PS4 storage is almost full");
-+        const time = this.now(); if (time - shown >= 500) { shown = time; this.bump(); }
++        if (this.io.freeBytes(folder) < RESERVE) throw Error("The PS4 storage is almost full");
++        const time = this.now();
++        Object.assign(item, rate(samples, time, received, item.size));
++        if (time - shown >= 500) { shown = time; this.bump(); }
 +      }});
 +      item.cancel = job.cancel;
 +      Promise.resolve(job.promise).then(() => {
 +        if (item.state !== "downloading") throw Error("Cancelled");
 +        this.io.move(part, item.path);
-+        item.state = "done"; try { item.size = item.received = this.io.size(item.path); } catch (_) {}
++        item.state = "done"; item.speed = 0; item.left = -1; try { item.size = item.received = this.io.size(item.path); } catch (_) {}
 +      }).catch(error => {
 +        try { this.io.remove(part); } catch (_) {}
 +        if (item.state === "downloading") { item.state = "failed"; item.error = String(error && error.message || error).slice(0, 160); }
@@ -5732,40 +5803,43 @@ index 0000000..0659d3f
 +          info.init(Ci.nsIReferrerInfo.STRICT_ORIGIN_WHEN_CROSS_ORIGIN, true, io.newURI(referrer));
 +          channel.QueryInterface(Ci.nsIHttpChannel).referrerInfo = info;
 +        } catch (_) {}
-+        const file = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
-+        file.init(target, 0x02 | 0x08 | 0x20, 0o644, 0);
-+        const out = Cc["@mozilla.org/network/buffered-output-stream;1"].createInstance(Ci.nsIBufferedOutputStream);
-+        out.init(file, 256 * 1024);
-+        let received = 0, total = -1, failure = null, closed = false;
-+        const close = () => { if (closed) return; closed = true; try { out.close(); } catch (_) {} };
++        // PS4Search 0.3.4: Gecko's native downloader writes the network data
++        // straight to the file, so no script runs per received chunk and the
++        // download is limited by the connection rather than by this
++        // interpreter-only engine. Progress is read from the file on disk
++        // twice a second.
++        const probe = target.clone();
++        const total = () => { try { const value = Number(channel.contentLength); return value > 0 ? value : -1; } catch (_) { return -1; } };
++        const onDisk = () => { try { return probe.exists() ? Number(probe.fileSize) : 0; } catch (_) { return 0; } };
++        let failure = null, finished = false, last = -1;
++        const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
 +        const promise = new Promise((resolve, reject) => {
-+          channel.asyncOpen({
-+            onStartRequest(request) {
++          const observer = {
++            onDownloadComplete(_downloader, request, status) {
++              finished = true; try { timer.cancel(); } catch (_) {}
 +              let code = 0; try { code = request.QueryInterface(Ci.nsIHttpChannel).responseStatus; } catch (_) {}
-+              try { total = Number(request.QueryInterface(Ci.nsIChannel).contentLength); } catch (_) {}
-+              if (code && (code < 200 || code >= 300)) { failure = Error("The website returned HTTP " + code); request.cancel(ABORTED); }
-+            },
-+            onDataAvailable(request, input, _offset, count) {
-+              if (failure) return;
-+              try {
-+                for (let left = count; left > 0;) { const written = out.writeFrom(input, left); if (!written) throw Error("Writing the file failed"); left -= written; }
-+                received += count; onProgress(received, total);
-+              } catch (error) { failure = error; request.cancel(ABORTED); }
-+            },
-+            onStopRequest(_request, status) {
-+              close();
++              const size = onDisk();
 +              if (failure) reject(failure);
 +              else if ((status >>> 0) !== 0) reject(Error((status >>> 0) === ABORTED ? "Cancelled" : "Download failed (0x" + (status >>> 0).toString(16) + ")"));
-+              else resolve(received);
++              else if (code && (code < 200 || code >= 300)) reject(Error("The website returned HTTP " + code));
++              else { try { onProgress(size, total() > 0 ? total() : size); resolve(size); } catch (error) { reject(error); } }
 +            },
-+            QueryInterface: ChromeUtils.generateQI(["nsIStreamListener", "nsIRequestObserver"])});
++            QueryInterface: ChromeUtils.generateQI(["nsIDownloadObserver"])};
++          const downloader = Cc["@mozilla.org/network/downloader;1"].createInstance(Ci.nsIDownloader);
++          downloader.init(observer, target);
++          channel.asyncOpen(downloader);
++          timer.initWithCallback(() => {
++            if (finished || failure) return;
++            const size = onDisk(); if (size === last) return; last = size;
++            try { onProgress(size, total()); } catch (error) { failure = error; try { channel.cancel(ABORTED); } catch (_) {} }
++          }, 500, Ci.nsITimer.TYPE_REPEATING_SLACK);
 +        });
 +        return {promise, cancel: () => { try { channel.cancel(ABORTED); } catch (_) {} }};
 +      }
 +    };
 +  }
 +
-+  const api = {DOWNLOAD_DIR, PKG_DIR, MAX_ITEMS, MAX_ACTIVE, wantsDownload, fileName, cleanName, folderFor, uniqueName, owned, Manager, observe, geckoIO};
++  const api = {DOWNLOAD_DIR, PKG_DIR, MAX_ITEMS, MAX_ACTIVE, SPEED_WINDOW_MS, rate, wantsDownload, fileName, cleanName, folderFor, uniqueName, owned, Manager, observe, geckoIO};
 +  if (typeof module === "object" && module.exports) module.exports = api;
 +  root.PS4SearchDownloads = api;
 +})(typeof globalThis !== "undefined" ? globalThis : this);
