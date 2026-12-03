@@ -3816,6 +3816,35 @@ index 0000000..8726f9a
 +++ b/assets/update-config.json
 @@ -0,0 +1 @@
 +{"version":"0.1.0","manifestURL":"","publicKey":""}
+diff --git a/gecko/orbisfox/OrbisGCChunkMemory.cpp b/gecko/orbisfox/OrbisGCChunkMemory.cpp
+index 770b68a..8ebf8ab 100644
+--- a/gecko/orbisfox/OrbisGCChunkMemory.cpp
++++ b/gecko/orbisfox/OrbisGCChunkMemory.cpp
+@@ -22,6 +22,7 @@ void error(int32_t result){errno=int(uint32_t(result)&0xffff);}
+ void* map_gc_chunk_memory(size_t bytes,size_t alignment){
+  Lock lock;
+  if(bytes!=chunk || alignment!=chunk){errno=EINVAL;return nullptr;}
++ if(stats.bytes>kGCChunkBudgetBytes-bytes){errno=ENOMEM;++stats.budgetRefusals;return nullptr;}
+  Mapping* slot=nullptr;for(auto& m:mappings)if(!m.address){slot=&m;break;}
+  if(!slot){errno=ENOMEM;++stats.allocationFailures;return nullptr;}
+  const size_t limit=sceKernelGetDirectMemorySize();
+diff --git a/gecko/orbisfox/OrbisGCChunkMemory.h b/gecko/orbisfox/OrbisGCChunkMemory.h
+index a1a90f9..45638d4 100644
+--- a/gecko/orbisfox/OrbisGCChunkMemory.h
++++ b/gecko/orbisfox/OrbisGCChunkMemory.h
+@@ -6,6 +6,11 @@ namespace orbisfox {
+ // file mappings, stacks, executable code, or the public mmap implementation.
+ void* map_gc_chunk_memory(size_t bytes,size_t alignment);
+ bool unmap_gc_chunk_memory(void* address,size_t bytes);
+-struct GCChunkMemoryStats {size_t mappings,bytes;uint64_t allocationFailures,mapFailures;};
++// PS4Search: hard cap on the game direct memory the JS heap may take. Past it,
++// chunks come from the flexible pool, which the PS4 bounds per app and the
++// pressure monitor watches; javascript.options.mem.max (512 MB) stops the heap
++// itself just below this cap, so one heavy page cannot drain the console.
++constexpr size_t kGCChunkBudgetBytes=size_t(576)*1024*1024;
++struct GCChunkMemoryStats {size_t mappings,bytes;uint64_t allocationFailures,mapFailures,budgetRefusals;};
+ GCChunkMemoryStats gc_chunk_memory_stats();
+ }
 diff --git a/gecko/orbisfox/fixtures/browser-shell-host.js b/gecko/orbisfox/fixtures/browser-shell-host.js
 index 3b4d1d8..8b3b494 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-host.js
@@ -5234,10 +5263,10 @@ index bea3dce..2334e8e 100644
    </section>
    <script src="chrome://orbisfox/content/browser-shell-ui.js"></script>
 diff --git a/gecko/orbisfox/fixtures/default-prefs.js b/gecko/orbisfox/fixtures/default-prefs.js
-index 0928f11..32b383f 100644
+index 0928f11..4806847 100644
 --- a/gecko/orbisfox/fixtures/default-prefs.js
 +++ b/gecko/orbisfox/fixtures/default-prefs.js
-@@ -25,3 +25,42 @@ pref("gfx.webrender.all", true);
+@@ -25,3 +25,46 @@ pref("gfx.webrender.all", true);
  pref("gfx.webrender.software", true);
  pref("gfx.webrender.compositor", false);
  pref("layers.acceleration.disabled", true);
@@ -5248,6 +5277,10 @@ index 0928f11..32b383f 100644
 +// media cache total (32 MB) and a one-page back/forward cache at startup;
 +// the same values are repeated here so the defaults do not disagree.
 +pref("browser.cache.memory.capacity", 16384);
++// The JS heap (one runtime for every tab here) stops at 512 MB: past it a page
++// gets an out-of-memory script error instead of draining PS4 memory. Its
++// direct-memory backing is capped at 576 MB in OrbisGCChunkMemory.h.
++pref("javascript.options.mem.max", 512);
 +pref("browser.cache.memory.max_entry_size", 2048);
 +pref("image.mem.surfacecache.max_size_kb", 49152);
 +pref("image.mem.surfacecache.min_expiration_ms", 5000);
@@ -7175,10 +7208,30 @@ index 5348c46..8f82e83 100644
    file.initWithPath(profile + "/mozstorage-bringup.sqlite");
    let connection = null;
 diff --git a/gecko/orbisfox/native/main.cpp b/gecko/orbisfox/native/main.cpp
-index b1a8bc5..60b5091 100644
+index b1a8bc5..53f66a8 100644
 --- a/gecko/orbisfox/native/main.cpp
 +++ b/gecko/orbisfox/native/main.cpp
-@@ -436,12 +436,14 @@ int main() {
+@@ -131,13 +131,18 @@ void* monitor(void* opaque) {
+   FILE* output=nullptr;uint64_t outputGeneration=0;
+   uint64_t lastMissingGlyphDraws=0,lastCompletedTask=0;
+   FlexibleMemoryPressure pressure;
++  GCBudgetPressure gcPressure; // PS4Search: JS heap budget in direct memory
+   uint64_t pressureSignals=0;
+   for (unsigned sample = 0; !state.monitorStop.load(); ++sample) {
+     // This is runtime memory management, not diagnostic capture. The native
+     // query and infallible thread-safe notification work with logging OFF too.
+     size_t available=0;
+     const int32_t memoryResult=sceKernelAvailableFlexibleMemorySize(reinterpret_cast<size_t>(&available));
+-    const auto pressureEvent=pressure.sample(memoryResult,available,sceKernelGetProcessTime());
++    const uint64_t pressureNow=sceKernelGetProcessTime();
++    const auto flexibleEvent=pressure.sample(memoryResult,available,pressureNow);
++    const size_t gcBytes=orbisfox::gc_chunk_memory_stats().bytes;
++    const auto gcEvent=gcPressure.sample(0,gcBytes<orbisfox::kGCChunkBudgetBytes?orbisfox::kGCChunkBudgetBytes-gcBytes:0,pressureNow);
++    const auto pressureEvent=combine_pressure(flexibleEvent,pressure.pressured(),gcEvent,gcPressure.pressured());
+     if(pressureEvent==FlexibleMemoryPressure::Event::Low){
+       NS_NotifyOfEventualMemoryPressure(MemoryPressureState::LowMemory);++pressureSignals;
+     }else if(pressureEvent==FlexibleMemoryPressure::Event::Recovered){
+@@ -436,12 +441,14 @@ int main() {
    hide_splash_screen();
    if (access("/data/orbisfox/skip-controller", F_OK) != 0) state.controller.init();
    state.touch.set_resolution(state.controller.touch_resolution_x(), state.controller.touch_resolution_y());
@@ -7196,7 +7249,7 @@ index b1a8bc5..60b5091 100644
  #elif defined(MOZ_ORBIS_MESA)
    constexpr const char* profilePath = "/data/orbisfox/mesa-profile";
    constexpr const char* cachePath = "/data/orbisfox/mesa-cache";
-@@ -451,6 +453,11 @@ int main() {
+@@ -451,6 +458,11 @@ int main() {
  #endif
    mkdir(cachePath, 0700);
    mkdir(profilePath, 0700);
@@ -7208,7 +7261,7 @@ index b1a8bc5..60b5091 100644
    setenv("TMPDIR", cachePath, 1);
    setenv("HOME", profilePath, 1);
    // The pinned engine ignores the historical remote-autostart preference.
-@@ -596,11 +603,18 @@ int main() {
+@@ -596,11 +608,18 @@ int main() {
      [](void* opaque, char16_t* output, uint32_t capacity) -> uint32_t {
        auto& state = *static_cast<NativeState*>(opaque);
        if(state.keyboardLaunch.pending())return KeyboardSession::Running;
@@ -7228,7 +7281,7 @@ index b1a8bc5..60b5091 100644
        return status;
      },
      [](void* opaque) {auto& state=*static_cast<NativeState*>(opaque);state.keyboardLaunch.cancel();state.keyboard.session.cancel();},
-@@ -659,7 +673,7 @@ int main() {
+@@ -659,7 +678,7 @@ int main() {
    state.shellControls = false; // Native ended/error screen always keeps Options exit.
    for (;;) {
      fill_rect(state.surface, 0, 0, width, height, {16,24,40,255});
@@ -7342,6 +7395,57 @@ index cdff1fe..e7fa0c3 100644
 +  // after a crash of the whole console.
 +  void recordSession(in AUTF8String text);
  };
+diff --git a/include/orbisfox/memory_pressure.h b/include/orbisfox/memory_pressure.h
+index f59bd33..37e8659 100644
+--- a/include/orbisfox/memory_pressure.h
++++ b/include/orbisfox/memory_pressure.h
+@@ -3,11 +3,13 @@
+ #include <cstddef>
+ #include <cstdint>
+ namespace orbisfox {
+-// The flexible pool, not total PS4 RAM, bounds shared/file/stack mappings.
++enum class MemoryPressureEvent { None, Low, Recovered };
++// One memory pool's low/recovered state from samples of the bytes still free.
+ // Hysteresis and a cooldown avoid repeated stop-the-world collections.
+-class FlexibleMemoryPressure {
++template <size_t LowBytes, size_t RecoverBytes>
++class PoolMemoryPressure {
+  public:
+-  enum class Event { None, Low, Recovered };
++  using Event = MemoryPressureEvent;
+   Event sample(int result, size_t available, uint64_t now) {
+     if (result != 0) return Event::None; // A failed query is not zero memory.
+     if (pressured_ && available >= recoverBytes) {
+@@ -22,11 +24,27 @@ class FlexibleMemoryPressure {
+     return Event::None;
+   }
+   bool pressured() const { return pressured_; }
+-  static constexpr size_t lowBytes = 48u * 1024 * 1024;
+-  static constexpr size_t recoverBytes = 64u * 1024 * 1024;
++  static constexpr size_t lowBytes = LowBytes;
++  static constexpr size_t recoverBytes = RecoverBytes;
+   static constexpr uint64_t repeatMicros = 15000000;
+  private:
+   bool pressured_ = false;
+   uint64_t last_ = 0;
+ };
++// The flexible pool, not total PS4 RAM, bounds shared/file/stack mappings.
++using FlexibleMemoryPressure = PoolMemoryPressure<48u * 1024 * 1024, 64u * 1024 * 1024>;
++// PS4Search: the JS GC heap takes game direct memory (OrbisGCChunkMemory),
++// which the flexible pool does not show. Sampled as the bytes left in its
++// fixed budget, so Gecko purges caches and the shell suspends tabs well
++// before the budget is spent (low below 160 MB left, recovered at 224 MB).
++using GCBudgetPressure = PoolMemoryPressure<160u * 1024 * 1024, 224u * 1024 * 1024>;
++// Two pools, one Gecko notification stream: low as soon as either pool is
++// low, recovered only once neither is.
++inline MemoryPressureEvent combine_pressure(MemoryPressureEvent a, bool aPressured,
++                                            MemoryPressureEvent b, bool bPressured) {
++  if (a == MemoryPressureEvent::Low || b == MemoryPressureEvent::Low) return MemoryPressureEvent::Low;
++  if ((a == MemoryPressureEvent::Recovered || b == MemoryPressureEvent::Recovered) && !aPressured && !bPressured)
++    return MemoryPressureEvent::Recovered;
++  return MemoryPressureEvent::None;
++}
+ } // namespace orbisfox
 diff --git a/include/orbisfox/native_keyboard.h b/include/orbisfox/native_keyboard.h
 index 2bb5c30..92567a1 100644
 --- a/include/orbisfox/native_keyboard.h
@@ -7939,6 +8043,56 @@ index 3b71ee5..948feb4 100644
              self.assertFalse(report['installed'] or report['launched'] or report['capture']['new_reader'])
              with patch.object(DEPLOY, 'candidate') as candidate, \
                      patch('sys.argv', ['deploy', '--host', 'console.example.test', '--sdk', 'homebrew', '--capture']), \
+diff --git a/tests/gc_chunk_memory_test.py b/tests/gc_chunk_memory_test.py
+index 51597f8..dccc80b 100644
+--- a/tests/gc_chunk_memory_test.py
++++ b/tests/gc_chunk_memory_test.py
+@@ -34,6 +34,45 @@ int main(){using namespace orbisfox;
+             p=Path(directory);(p/'test.cpp').write_text(code)
+             subprocess.run(['clang++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I'+str(ROOT/'gecko/orbisfox'),str(p/'test.cpp'),str(ROOT/'gecko/orbisfox/OrbisGCChunkMemory.cpp'),'-pthread','-o',str(p/'test')],check=True)
+             subprocess.run([str(p/'test')],check=True,timeout=10)
++    def test_ps4search_direct_memory_budget_refuses_chunks_past_the_cap(self):
++        # PS4Search: one heavy page must not drain the console's direct memory.
++        code=r'''
++#include "OrbisGCChunkMemory.h"
++#include <cassert>
++#include <cerrno>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <sys/types.h>
++static std::map<off_t,void*> blocks;static off_t next=1048576;static unsigned allocations=0;
++extern "C" size_t sceKernelGetDirectMemorySize(){return size_t(5)*1024*1024*1024;}
++extern "C" int32_t sceKernelAllocateDirectMemory(off_t,off_t,size_t n,size_t align,int32_t,off_t* out){void* p=nullptr;assert(posix_memalign(&p,align,n)==0);*out=next;blocks[next]=p;next+=off_t(n);++allocations;return 0;}
++extern "C" int32_t sceKernelMapDirectMemory(void** p,size_t,int32_t,int32_t,off_t off,size_t){*p=blocks.at(off);return 0;}
++extern "C" int32_t sceKernelMunmap(void*,size_t){return 0;}
++extern "C" int32_t sceKernelReleaseDirectMemory(off_t off,size_t){free(blocks.at(off));blocks.erase(off);return 0;}
++int main(){using namespace orbisfox;
++ constexpr size_t chunk=1048576,cap=kGCChunkBudgetBytes/chunk;
++ static_assert(kGCChunkBudgetBytes==size_t(576)*1024*1024,"cap");
++ void* maps[cap];
++ for(size_t i=0;i<cap;++i){maps[i]=map_gc_chunk_memory(chunk,chunk);assert(maps[i]);}
++ errno=0;assert(!map_gc_chunk_memory(chunk,chunk)&&errno==ENOMEM);
++ auto s=gc_chunk_memory_stats();
++ assert(s.bytes==kGCChunkBudgetBytes&&s.mappings==cap&&s.budgetRefusals==1&&allocations==cap); // refused before asking the kernel
++ assert(unmap_gc_chunk_memory(maps[0],chunk));maps[0]=map_gc_chunk_memory(chunk,chunk);assert(maps[0]); // freed room is reusable
++ for(auto* p:maps)assert(unmap_gc_chunk_memory(p,chunk));
++ s=gc_chunk_memory_stats();assert(!s.bytes&&!s.mappings&&s.budgetRefusals==1);
++}
++'''
++        with tempfile.TemporaryDirectory() as directory:
++            p=Path(directory);(p/'test.cpp').write_text(code)
++            subprocess.run(['clang++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-I'+str(ROOT/'gecko/orbisfox'),str(p/'test.cpp'),str(ROOT/'gecko/orbisfox/OrbisGCChunkMemory.cpp'),'-pthread','-o',str(p/'test')],check=True)
++            subprocess.run([str(p/'test')],check=True,timeout=60)
++        prefs=(ROOT/'gecko/orbisfox/fixtures/default-prefs.js').read_text()
++        self.assertIn('pref("javascript.options.mem.max", 512);',prefs)  # heap stops below the 576 MB cap
++        monitor=(ROOT/'gecko/orbisfox/native/main.cpp').read_text()
++        self.assertIn('gcPressure.sample(0,gcBytes<orbisfox::kGCChunkBudgetBytes?orbisfox::kGCChunkBudgetBytes-gcBytes:0,pressureNow)',monitor)
++        self.assertIn('combine_pressure(flexibleEvent,pressure.pressured(),gcEvent,gcPressure.pressured())',monitor)
++
+     def test_only_arena_chunks_use_direct_mapping(self):
+         source=(ROOT/'scripts/patch-gecko-layout.py').read_text()
+         self.assertIn('MapGCChunkPages(ChunkSize, ChunkSize, stallAndRetry)',source)
 diff --git a/tests/gecko_app_test.py b/tests/gecko_app_test.py
 index 14201d9..bd1ad33 100644
 --- a/tests/gecko_app_test.py
@@ -8044,6 +8198,27 @@ index a584cfb..59d36c2 100644
  }
  '''
    with tempfile.TemporaryDirectory() as directory:
+diff --git a/tests/orbis_resource_test.py b/tests/orbis_resource_test.py
+index 54bb6ec..a1f31a9 100644
+--- a/tests/orbis_resource_test.py
++++ b/tests/orbis_resource_test.py
+@@ -30,6 +30,16 @@ int main(){using P=orbisfox::FlexibleMemoryPressure;using E=P::Event;P p;
+  assert(p.sample(0,P::recoverBytes,15000003)==E::Recovered&&!p.pressured());
+  assert(p.sample(0,P::recoverBytes,15000004)==E::None);
+  assert(p.sample(0,0,15000005)==E::Low);
++ // PS4Search: the JS heap budget pool, combined with the flexible pool.
++ using G=orbisfox::GCBudgetPressure;G heap;orbisfox::FlexibleMemoryPressure f;
++ static_assert(G::lowBytes==160u*1024*1024&&G::recoverBytes==224u*1024*1024,"GC budget thresholds");
++ const auto c=[&](E a,E b){return orbisfox::combine_pressure(a,f.pressured(),b,heap.pressured());};
++ assert(c(f.sample(0,P::recoverBytes,0),heap.sample(0,G::lowBytes,0))==E::None);
++ assert(c(f.sample(0,P::recoverBytes,1),heap.sample(0,G::lowBytes-1,1))==E::Low); // heap budget alone triggers cleanup
++ assert(c(f.sample(0,P::lowBytes-1,2),heap.sample(0,0,2))==E::Low);                 // both low: still one Low
++ assert(c(f.sample(0,P::recoverBytes,3),heap.sample(0,0,3))==E::None);               // flexible recovered, heap still low
++ assert(c(f.sample(0,P::recoverBytes,4),heap.sample(0,G::recoverBytes,4))==E::Recovered);
++ assert(c(f.sample(0,P::recoverBytes,5),heap.sample(0,G::recoverBytes,5))==E::None);
+  struct Info {void* unk01;void* unk02;bool isFlexibleMemory,isDirectMemory,isStack,isCommitted;};
+  unsigned calls=0;
+  auto census=orbisfox::summarizeVm<Info>([&](const void* address,int flags,Info* i,size_t size){
 diff --git a/tests/storage_probe_test.js b/tests/storage_probe_test.js
 index 098b8b4..2eca02c 100644
 --- a/tests/storage_probe_test.js
