@@ -44,8 +44,10 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
   error. `.pkg` files go to `/data/pkg`, where GoldHEN's Package Installer lists them; other
   files go to `/data/PS4Search/Downloads`. Files a download site starts in a hidden frame or in a
   new tab count too (the empty tab closes again), and so do `.pkg` links a server mislabels.
-  Gecko's native downloader writes the data straight to the file, so download speed is set by
-  the connection, not by the interpreter-only engine. A download button at the top right of the
+  Gecko's native downloader writes the data straight to the file on a background thread (0.3.5;
+  before, every chunk waited for the busy main thread and downloads stalled near 600 KB/s), and
+  connections ask for a 1 MB receive window, so download speed is set by the connection, not by
+  the interpreter-only engine. A download button at the top right of the
   toolbar shows the overall percentage, speed and a progress bar (its tooltip adds the time left),
   then Done or Failed until you open Downloads; it opens Library › Downloads, which lists speed and
   time left per file and can cancel a download or delete a saved file. Up to three downloads run

@@ -7365,6 +7365,87 @@ index 642411d..700f279 100644
      }
      # Exact public source and reproducible configuration for the added static
      # LGPL codecs accompany the binary, not proprietary SDK material.
+diff --git a/scripts/patch-gecko-layout.py b/scripts/patch-gecko-layout.py
+index 6559b68..e1bb5c7 100644
+--- a/scripts/patch-gecko-layout.py
++++ b/scripts/patch-gecko-layout.py
+@@ -1767,6 +1767,76 @@ def main():
+                  '#  include "gfxOrbisPlatform.h"\n'
+                  '#  define gfxToolkitPlatform gfxOrbisPlatform\n'
+                  '#elif defined(MOZ_WIDGET_GTK)')
++    patch_ps4search_download_speed(root)
++
++
++def patch_ps4search_download_speed(root):
++    """PS4Search: downloads at network speed on the interpreter-only console.
++
++    nsDownloader received every network chunk on the main thread, which the
++    interpreter keeps busy; the 768 KB HTTP pipe filled between drains and the
++    connection stalled (about 600 KB/s on a PS4). It now takes delivery on a
++    stream-transport thread, as FetchDriver does, and writes the file there.
++    TCP sockets also ask for a 1 MB receive window (falling back to smaller
++    ones) so a single connection is not capped by a small default window."""
++    replace_once(root, 'netwerk/base/nsDownloader.h',
++                 '#include "nsIDownloader.h"\n\nclass nsIFile;\nclass nsIOutputStream;\n\n'
++                 'class nsDownloader : public nsIDownloader {\n public:\n  NS_DECL_ISUPPORTS\n'
++                 '  NS_DECL_NSIDOWNLOADER\n  NS_DECL_NSIREQUESTOBSERVER\n  NS_DECL_NSISTREAMLISTENER\n',
++                 '#include "nsIDownloader.h"\n#include "nsIThreadRetargetableStreamListener.h"\n\n'
++                 'class nsIFile;\nclass nsIOutputStream;\n\n'
++                 '// PS4Search: retargetable, so the file is written off the main thread.\n'
++                 'class nsDownloader : public nsIDownloader,\n'
++                 '                     public nsIThreadRetargetableStreamListener {\n public:\n'
++                 '  NS_DECL_THREADSAFE_ISUPPORTS\n'
++                 '  NS_DECL_NSIDOWNLOADER\n  NS_DECL_NSIREQUESTOBSERVER\n  NS_DECL_NSISTREAMLISTENER\n'
++                 '  NS_DECL_NSITHREADRETARGETABLESTREAMLISTENER\n')
++    replace_once(root, 'netwerk/base/nsDownloader.cpp',
++                 '#include "nsNetUtil.h"\n',
++                 '#include "nsNetUtil.h"\n#include "nsIThreadRetargetableRequest.h"\n'
++                 '#include "nsIEventTarget.h"\n#include "mozilla/TaskQueue.h"\n')
++    replace_once(root, 'netwerk/base/nsDownloader.cpp',
++                 'NS_IMPL_ISUPPORTS(nsDownloader, nsIDownloader, nsIStreamListener,\n'
++                 '                  nsIRequestObserver)\n',
++                 'NS_IMPL_ADDREF(nsDownloader)\nNS_IMPL_RELEASE(nsDownloader)\n'
++                 'NS_INTERFACE_MAP_BEGIN(nsDownloader)\n'
++                 '  NS_INTERFACE_MAP_ENTRY(nsIDownloader)\n'
++                 '  NS_INTERFACE_MAP_ENTRY(nsIThreadRetargetableStreamListener)\n'
++                 '  NS_INTERFACE_MAP_ENTRY_AMBIGUOUS(nsIStreamListener, nsIDownloader)\n'
++                 '  NS_INTERFACE_MAP_ENTRY_AMBIGUOUS(nsIRequestObserver, nsIDownloader)\n'
++                 '  NS_INTERFACE_MAP_ENTRY_AMBIGUOUS(nsISupports, nsIDownloader)\n'
++                 'NS_INTERFACE_MAP_END\n\n'
++                 'NS_IMETHODIMP\nnsDownloader::CheckListenerChain() { return NS_OK; }\n\n'
++                 'NS_IMETHODIMP\nnsDownloader::OnDataFinished(nsresult) { return NS_OK; }\n')
++    replace_once(root, 'netwerk/base/nsDownloader.cpp',
++                 '  rv = NS_NewLocalFileOutputStream(getter_AddRefs(mSink), mLocation);\n'
++                 '  if (NS_FAILED(rv)) return rv;\n',
++                 '  rv = NS_NewLocalFileOutputStream(getter_AddRefs(mSink), mLocation);\n'
++                 '  if (NS_FAILED(rv)) return rv;\n'
++                 '  // PS4Search: take the data on a stream-transport thread. If the\n'
++                 '  // channel cannot be retargeted, delivery stays on the main thread.\n'
++                 '  if (nsCOMPtr<nsIThreadRetargetableRequest> retargetable =\n'
++                 '          do_QueryInterface(request)) {\n'
++                 '    nsCOMPtr<nsIEventTarget> sts =\n'
++                 '        do_GetService(NS_STREAMTRANSPORTSERVICE_CONTRACTID);\n'
++                 '    if (sts) {\n'
++                 '      RefPtr<mozilla::TaskQueue> queue = mozilla::TaskQueue::Create(\n'
++                 '          sts.forget(), "nsDownloader Delivery Queue");\n'
++                 '      (void)NS_WARN_IF(NS_FAILED(retargetable->RetargetDeliveryTo(queue)));\n'
++                 '    }\n'
++                 '  }\n')
++    replace_once(root, 'netwerk/base/nsSocketTransport2.cpp',
++                 '    opt.value.send_buffer_size = sndBufferSize;\n    PR_SetSocketOption(fd, &opt);\n  }\n',
++                 '    opt.value.send_buffer_size = sndBufferSize;\n    PR_SetSocketOption(fd, &opt);\n  }\n'
++                 '#ifdef MOZ_WIDGET_ORBIS\n'
++                 '  // PS4Search: a large receive window before connect, so one connection\n'
++                 '  // can reach the line speed; the kernel may refuse the larger sizes.\n'
++                 '  for (int32_t rcvBufferSize : {1 << 20, 1 << 19, 1 << 18}) {\n'
++                 '    opt.option = PR_SockOpt_RecvBufferSize;\n'
++                 '    opt.value.recv_buffer_size = rcvBufferSize;\n'
++                 '    if (PR_SetSocketOption(fd, &opt) == PR_SUCCESS) break;\n'
++                 '  }\n'
++                 '#endif\n')
+ 
+ 
+ if __name__ == '__main__':
 diff --git a/src/native_chrome.cpp b/src/native_chrome.cpp
 index b6c49fa..67c9ff4 100644
 --- a/src/native_chrome.cpp
@@ -7704,6 +7785,51 @@ index 14201d9..bd1ad33 100644
          main = (ROOT / 'gecko/orbisfox/native/main.cpp').read_text()
          self.assertIn('state.keyboard.session.active() || state.keyboardInputQuarantine', main)
          self.assertIn('input.buttons == 0', main)
+diff --git a/tests/gecko_layout_test.py b/tests/gecko_layout_test.py
+index e1239a8..e1393da 100644
+--- a/tests/gecko_layout_test.py
++++ b/tests/gecko_layout_test.py
+@@ -104,6 +104,40 @@ class GeckoLayoutTests(unittest.TestCase):
+                       for name in names}
+             self.assertEqual(first, second)
+ 
++    def test_ps4search_downloader_writes_off_main_thread_with_large_receive_window(self):
++        if not (CONFIGURE.SOURCE / '.git').exists():
++            self.skipTest('experimental Gecko source not prepared')
++        names = ('netwerk/base/nsDownloader.h', 'netwerk/base/nsDownloader.cpp',
++                 'netwerk/base/nsSocketTransport2.cpp')
++        with tempfile.TemporaryDirectory() as directory:
++            root = Path(directory)
++            for name in names:
++                target = root / name
++                target.parent.mkdir(parents=True, exist_ok=True)
++                target.write_text(subprocess.check_output(
++                    ['git', '-C', str(CONFIGURE.SOURCE), 'show', CONFIGURE.REVISION + ':' + name], text=True))
++            PATCH.patch_ps4search_download_speed(root)
++            once = {name: (root / name).read_text() for name in names}
++            PATCH.patch_ps4search_download_speed(root)
++            self.assertEqual(once, {name: (root / name).read_text() for name in names})
++            header, source, socket = (once[name] for name in names)
++            # Off-main-thread delivery needs an atomic refcount and the retargetable interface.
++            self.assertIn('NS_DECL_THREADSAFE_ISUPPORTS', header)
++            self.assertNotIn('NS_DECL_ISUPPORTS\n', header)
++            self.assertIn('public nsIThreadRetargetableStreamListener', header)
++            self.assertIn('NS_INTERFACE_MAP_ENTRY(nsIThreadRetargetableStreamListener)', source)
++            self.assertIn('NS_INTERFACE_MAP_ENTRY_AMBIGUOUS(nsISupports, nsIDownloader)', source)
++            self.assertNotIn('NS_IMPL_ISUPPORTS(nsDownloader', source)
++            start = source.index('nsDownloader::OnStartRequest')
++            stop = source.index('nsDownloader::OnStopRequest')
++            body = source[start:stop]
++            self.assertLess(body.index('NS_NewLocalFileOutputStream'), body.index('RetargetDeliveryTo(queue)'))
++            self.assertIn('NS_STREAMTRANSPORTSERVICE_CONTRACTID', body)
++            # The receive window is Orbis-only and set before the connect call.
++            window = socket.index('PR_SockOpt_RecvBufferSize;\n    opt.value.recv_buffer_size = rcvBufferSize')
++            self.assertLess(socket.rindex('#ifdef MOZ_WIDGET_ORBIS', 0, window), window)
++            self.assertLess(window, socket.index('PR_Connect(fd, &prAddr'))
++
+     def test_orbis_webrender_declares_freetype_flags_without_changing_other_backends(self):
+         name = 'gfx/webrender_bindings/moz.build'
+         original = subprocess.check_output(['git', '-C', str(CONFIGURE.SOURCE),
 diff --git a/tests/mesa_package_test.py b/tests/mesa_package_test.py
 index f7837e6..9a1bccb 100644
 --- a/tests/mesa_package_test.py
