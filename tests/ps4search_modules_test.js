@@ -8,7 +8,8 @@ const Tabs = require(path.join(fixtures, "ps4search-tabs.js"));
 const Media = require(path.join(fixtures, "ps4search-media.js"));
 const Memory = require(path.join(fixtures, "ps4search-memory.js"));
 let passed = 0;
-const test = (name, body) => { body(); ++passed; console.log("ok - " + name); };
+const tests = [], test = (name, body) => tests.push([name, body]);
+const same = (a, b, message) => assert.equal(JSON.stringify(a), JSON.stringify(b), message);
 
 test("limits keep the engine's three-context invariant", () => {
   assert.equal(Tabs.MAX_TABS, 20);
@@ -190,6 +191,64 @@ test("blocker: per-site exceptions are normalised, bounded and persisted", () =>
   assert.throws(() => failing.toggle("a.example")); assert.equal(failing.has("a.example"), false, "unsaved changes are not applied");
 });
 
+test("blocker: page loads are blocked only when the page started them", () => {
+  const page = (requestHost, topHost, pageInitiated) => Blocker.shouldBlock({requestHost, topHost, document: true, pageInitiated});
+  assert.equal(page("ad.doubleclick.net", "news.example", true), true, "script or link redirect to an ad host");
+  assert.equal(page("ad.doubleclick.net", "news.example", false), false, "typed or picked by the user");
+  assert.equal(page("ad.doubleclick.net", "", true), true, "a new pop-up tab has no page yet");
+  assert.equal(page("www.doubleclick.net", "doubleclick.net", true), false, "first party");
+  assert.equal(page("news.example", "other.example", true), false, "unlisted");
+});
+
+test("blocker: the downloaded host list parses hosts files, adds hosts and never overrides protected sites", () => {
+  const names = Blocker.parseHosts("# comment\n127.0.0.1 localhost\n0.0.0.0 0.0.0.0\n0.0.0.0 popunder-one.example # tail\r\n0.0.0.0 ADS.Two.Example.\n" +
+    "plain-list.example\n0.0.0.0 bad_host!\n1.2.3.4\n0.0.0.0 tracker.gstatic.com\n0.0.0.0 x.local\n");
+  same(names, ["popunder-one.example", "ads.two.example", "plain-list.example", "tracker.gstatic.com"]);
+  Blocker.clearHosts();
+  assert.equal(Blocker.listed("popunder-one.example"), null);
+  assert.equal(Blocker.addHosts(names, 0, 2), 2);
+  assert.equal(Blocker.listed("cdn.popunder-one.example"), "popunder-one.example");
+  assert.equal(Blocker.listed("plain-list.example"), null, "not added yet");
+  Blocker.addHosts(names, 2);
+  assert.equal(Blocker.listed("plain-list.example"), "plain-list.example");
+  assert.equal(Blocker.listed("tracker.gstatic.com"), null, "protected sites stay reachable whatever a list says");
+  assert.equal(Blocker.listed("adservice.google.com"), "adservice.google.com", "the bundled list still applies under protected sites");
+  assert(Blocker.isProtected("download1234.mediafire.com")); assert(!Blocker.isProtected("mediafire.com.evil.example"));
+  Blocker.clearHosts(); assert.equal(Blocker.extraCount(), 0);
+});
+
+test("blocker: the list loader reads the saved copy in chunks, refreshes weekly and keeps working offline", async () => {
+  Blocker.clearHosts();
+  const hosts = Array.from({length: 2500}, (_, i) => "ad" + i + ".example");
+  const writes = [], fetches = [];
+  let clock = 10 * Blocker.REFRESH_MS, online = false;
+  const io = {read: () => ({text: hosts.join("\n"), time: clock - 1000}), write: (p, text) => writes.push([p, text]),
+    fetch: url => { fetches.push(url); return Promise.resolve(hosts.map(h => "0.0.0.0 new-" + h).join("\n")); }};
+  const loader = Blocker.listLoader({io, now: () => clock, online: () => online, perTick: 1000});
+  loader.tick(); assert.equal(loader.state, "parse");
+  let ticks = 0; while (loader.state !== "idle" && ticks < 50) { loader.tick(); ++ticks; }
+  assert(ticks > 3, "spread over several frames");
+  assert.equal(Blocker.listed("ad42.example"), "ad42.example");
+  loader.tick(); assert.equal(fetches.length, 0, "fresh copy and offline: no download");
+  clock += Blocker.REFRESH_MS + 1; online = true;
+  loader.tick(); assert.equal(fetches[0], Blocker.LIST_URL); assert.equal(loader.state, "fetching");
+  await Promise.resolve(); await Promise.resolve();
+  while (loader.state !== "idle" && ticks < 200) { loader.tick(); ++ticks; }
+  assert.equal(writes.length, 1); assert.equal(writes[0][0], Blocker.LIST_PATH);
+  assert.equal(Blocker.listed("new-ad7.example"), "new-ad7.example");
+  assert.equal(Blocker.listed("ad7.example"), null, "the refreshed list replaces the old one");
+  loader.tick(); assert.equal(fetches.length, 1, "not again for a week");
+  // A failed download is retried an hour later, not every frame.
+  const failing = Blocker.listLoader({io: {read: () => null, write() {}, fetch: () => Promise.reject(new Error("offline"))}, now: () => clock, online: () => true});
+  failing.tick(); failing.tick(); assert.equal(failing.state, "fetching");
+  await Promise.resolve(); await Promise.resolve();
+  assert.equal(failing.state, "idle"); failing.tick(); assert.equal(failing.state, "idle");
+  // A truncated list is ignored.
+  const short = Blocker.listLoader({io: {read: () => ({text: "0.0.0.0 one.example", time: clock}), write() {}, fetch: () => new Promise(() => {})}, now: () => clock, online: () => false});
+  short.tick(); short.tick(); assert.equal(short.state, "idle"); assert.equal(Blocker.listed("one.example"), null);
+  Blocker.clearHosts();
+});
+
 test("suggestions: host prefixes rank first, bookmarks before history, bounded", () => {
   const context = vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(fixtures, "browser-shell-model.js"), "utf8") + ";this.Model=OrbisFoxShellModel;", context);
@@ -211,4 +270,7 @@ test("suggestions: host prefixes rank first, bookmarks before history, bounded",
   assert.deepEqual(suggest("x", [{url: "javascript:alert(1)", title: "x"}], [{url: "file:///etc/x", title: "x"}]), [], "only web addresses");
 });
 
-console.log(passed + " PS4Search module tests passed");
+(async () => {
+  for (const [name, body] of tests) { await body(); ++passed; console.log("ok - " + name); }
+  console.log(passed + " PS4Search module tests passed");
+})().catch(error => { console.error(error); process.exit(1); });

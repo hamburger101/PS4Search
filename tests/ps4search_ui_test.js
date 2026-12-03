@@ -214,10 +214,10 @@ test("keyboard: cancelling the PS4 keyboard keeps the page and the old address",
 test("keyboard: if the PS4 keyboard fails, the built-in one opens with the same draft and is used from then on", () => {
   const t = systemShell();
   t.update("https://start.example/");
-  t.ui.control("address"); t.ui.finishAddressKeyboard(4, "");
+  t.ui.control("address"); t.ui.finishAddressKeyboard(4, "dialog setup 0x80b8000e");
   assert(t.ui.isEditing()); assert(!t.$("keyboard-panel").hidden);
   assert.equal(t.$("keyboard-draft").value, "https://start.example/");
-  assert.match(t.$("keyboard-note").textContent, /PS4 keyboard could not open/);
+  assert.match(t.$("keyboard-note").textContent, /PS4 keyboard could not open \(dialog setup 0x80b8000e\), so/, "the reason is shown so it can be reported");
   t.ui.control("cancel"); assert(!t.ui.isEditing());
   const asked = t.opened.filter(call => call[0] === "address").length;
   t.ui.control("address"); assert(!t.$("keyboard-panel").hidden, "straight to the built-in keyboard");

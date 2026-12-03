@@ -44,7 +44,8 @@ function harness({settings = "{}", session = "[]", steps, updateIO = null, downl
     renderTabs(tabs, active) { rendered = tabs; assert.equal(active, selected); },
     isEditing: () => false, canScroll: () => true, pointerMoved() {}, control() {}, update() {}, destroy() {},
     updateChanged(status) { updates.push(JSON.parse(JSON.stringify(status))); }};
-  const win = {addEventListener() {}, removeEventListener() {}, devicePixelRatio: 1,
+  const listeners = {};
+  const win = {addEventListener(type, fn) { (listeners[type] ||= []).push(fn); }, removeEventListener() {}, devicePixelRatio: 1, listeners,
     crypto: globalThis.crypto, atob: text => globalThis.atob(text), TextDecoder: globalThis.TextDecoder,
     document: {documentURI: "chrome://orbisfox/content/browser.xhtml", readyState: "complete", nodePrincipal: {isSystemPrincipal: true}},
     wrappedJSObject: {OrbisFoxShell: ui}};
@@ -66,7 +67,8 @@ function harness({settings = "{}", session = "[]", steps, updateIO = null, downl
   };
   const context = vm.createContext({Cc, Ci, host, io: {newURI: uri},
     ssm: {getSystemPrincipal: () => "system", createContentPrincipal: () => "file", createNullPrincipal: () => "null"},
-    ChromeUtils: {generateQI: () => () => {}},
+    ChromeUtils: {generateQI: () => () => {},
+      importESModule: () => ({BrowserUtils: {hrefAndLinkNodeForClickEvent: event => [event.href, null, {isContentPrincipal: true, isSystemPrincipal: false}]}})},
     startTrustedNetworkProbes: () => ({snapshot: () => ({storage: {ok: true}, dns: {ok: true}}), canNavigateLAN: () => false, close() {}}),
     startTrustedHTTPSProbes: () => ({snapshot: () => ({ok: true}), close() {}}), ...(components ? {Components: components} : {})});
   context.load = file => {
@@ -77,7 +79,7 @@ function harness({settings = "{}", session = "[]", steps, updateIO = null, downl
   };
   vm.runInContext(fs.readFileSync(path.join(FIXTURES, "browser-shell-host.js"), "utf8"), context);
   const live = () => elements.size;
-  const api = {calls, elements, observers, live, updates, get actions() { return actions; }, get selected() { return selected; }, get rendered() { return rendered; },
+  const api = {calls, elements, observers, live, updates, win, get actions() { return actions; }, get selected() { return selected; }, get rendered() { return rendered; },
     get sessionPrefs() { return sessionPrefs; }, get maxLive() { return maxLive; }, prefs, doTick: () => tick()};
   const tm = {spinEventLoopUntil(_name, done) {
     for (let i = 0; i < steps.length + 2 && !done(); ++i) {
@@ -373,6 +375,102 @@ test("downloads: a tab's file response becomes a download listed in Library › 
       assert.equal(t.actions.downloads()[0].state, "cancelled");
       assert(t.actions.removeDownload(item.id)); same(t.actions.downloads(), []);
     },
+  ]});
+});
+
+// A page load as seen by "http-on-modify-request": typed by the user (null
+// principal) or started by the page (a link, script or redirect).
+function pageLoad(t, host, {tab = "content", top = undefined, byPage = true} = {}) {
+  const channel = {cancelled: null, URI: {asciiHost: host},
+    loadInfo: {externalContentPolicyType: 6, triggeringPrincipal: {isContentPrincipal: byPage},
+      browsingContext: {top: {embedderElement: t.elements.get(tab), currentWindowGlobal: top ? {documentURI: {spec: top}} : null}}},
+    cancel(status) { this.cancelled = status; }};
+  t.observers["http-on-modify-request"].observe({QueryInterface: () => channel});
+  return channel.cancelled !== null;
+}
+const message = (t, id = "content") => t.rendered.find(tab => tab.id === id)?.message || "";
+
+test("blocker: a page that sends the tab to an ad site is stopped with a notice; typed addresses still open", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://pkgsite.example/game")); },
+    t => {
+      assert.equal(pageLoad(t, "ad.doubleclick.net", {top: "https://pkgsite.example/game"}), true, "script/link redirect to a listed ad host");
+      assert.equal(pageLoad(t, "ad.doubleclick.net", {top: "https://pkgsite.example/game", byPage: false}), false, "typed or picked by the user");
+      assert.equal(pageLoad(t, "files.example", {top: "https://pkgsite.example/game"}), false, "unlisted sites open");
+      assert.equal(pageLoad(t, "www.popads.net", {}), true, "a new tab with no page yet");
+    },
+    t => { assert.match(message(t), /Blocked a redirect to an ad site \(www\.popads\.net\)/); },
+  ]});
+});
+
+test("pop-ups: the clicked link, same-site pages and file hosts open in a new tab; ad pop-ups are refused", () => {
+  const page = {isContentPrincipal: true, isSystemPrincipal: false}, NEWTAB = 3;
+  const open = (t, spec) => t.win.browserDOMWindow.createContentWindow(spec ? {spec, scheme: spec.split(":")[0], host: new URL(spec).hostname, userPass: ""} : null,
+    null, NEWTAB, 0, page, null);
+  const click = (t, href) => { for (const fn of t.win.listeners.chromelinkclick) fn({isTrusted: true, sourceEvent: {isTrusted: true, button: 0, href, defaultPrevented: false}}); };
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://pkgsite.example/game")); },
+    t => {
+      assert.equal(open(t, "https://random-ad-network.example/land"), null, "a script pop-up to another site is refused");
+      assert.equal(open(t, null), null, "a blank script pop-up is refused");
+      assert.equal(open(t, "https://ads.doubleclick.net/x"), null, "listed ad hosts never open");
+      assert.equal(t.actions.tabList().length, 1);
+    },
+    t => {
+      assert.match(message(t), /Blocked a pop-up/);
+      click(t, "https://download.example/file/123");
+      assert(open(t, "https://download.example/file/123"), "target=_blank link the user clicked opens");
+      assert.equal(t.actions.tabList().length, 2);
+    },
+    t => { // The page that opened it now tries to send itself to an ad (pop-under).
+      assert.equal(pageLoad(t, "landing.example", {top: "https://pkgsite.example/game"}), true, "pop-under redirect of the opener is stopped");
+      assert.equal(pageLoad(t, "pkgsite.example", {top: "https://pkgsite.example/game"}), false, "same-site navigation is fine");
+      assert(t.actions.selectTab("content"));
+    },
+    t => {
+      assert(open(t, "https://www.mediafire.com/file/abc/game.pkg/file"), "file hosts open");
+      assert(t.actions.selectTab("content"));
+    },
+    t => {
+      assert(open(t, "https://pkgsite.example/mirror"), "same-site pop-up opens");
+      assert(t.actions.selectTab("content"));
+    },
+    t => { // Blocking off for the site allows everything again.
+      assert(t.actions.toggleSiteBlocking());
+      assert(open(t, "https://random-ad-network.example/land"));
+    },
+  ]});
+});
+
+test("downloads: a tab the site opened only for the file is closed again", () => {
+  const started = [];
+  const downloadIO = {ensureDir() {}, exists: () => false, size: () => 0, freeBytes: () => 1e12, remove() {}, move() {},
+    fetchToFile(request) { started.push(request); return {promise: new Promise(() => {}), cancel() {}}; }};
+  const page = {isContentPrincipal: true, isSystemPrincipal: false};
+  let popupTab = null;
+  harness({downloadIO, steps: [
+    t => { assert(t.actions.navigate("https://pkgsite.example/game")); },
+    t => {
+      for (const fn of t.win.listeners.chromelinkclick) fn({isTrusted: true, sourceEvent: {isTrusted: true, button: 0, href: "https://cdn.example/game.pkg"}});
+      const before = new Set(t.elements.keys());
+      // Created but not loaded yet, as for a pop-up whose response is a file.
+      assert(t.win.browserDOMWindow.createContentWindow({spec: "about:blank", scheme: "about", host: "", userPass: ""}, {}, 3, 0, page, null));
+      popupTab = [...t.elements.keys()].find(id => !before.has(id));
+      assert(popupTab);
+      const channel = {cancelled: 0, cancel(code) { channel.cancelled = code; }, QueryInterface() { return channel; },
+        loadInfo: {externalContentPolicyType: 6, browsingContext: {top: {embedderElement: t.elements.get(popupTab)}}}, responseStatus: 200, requestMethod: "GET",
+        contentDisposition: 0, contentDispositionFilename: "", contentType: "application/octet-stream", contentLength: 9000,
+        URI: {spec: "https://cdn.example/game.pkg"}};
+      t.observers["http-on-examine-response"].observe(channel);
+      assert.equal(channel.cancelled, 0x804b0002);
+    },
+    t => {
+      assert.equal(started.length, 1);
+      assert.equal(started[0].path, "/data/pkg/game.pkg.part");
+      assert(!t.elements.has(popupTab), "the empty pop-up tab is closed");
+      assert.equal(t.actions.tabList().length, 1);
+    },
+    t => { assert.match(message(t), /Downloading game\.pkg/); },
   ]});
 });
 

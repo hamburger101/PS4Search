@@ -30,15 +30,22 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 | WebGL, WebAssembly | Off (no GPU path, no JIT). |
 
 ### PS4Search features beyond the native browser
-- **Ad and tracker blocker**, on by default: third-party requests to about 200 well-known
+- **Ad, pop-up and redirect blocker**, on by default: third-party requests to well-known
   advertising and tracking services are cancelled before they are sent, so pages load faster and
-  use less memory on the interpreter-only engine. Site information (the lock) shows how many
-  requests were blocked and can turn blocking off for one site; Settings › Privacy turns it off
-  everywhere. Ads a site serves from its own domain (YouTube's, for example) are not blocked.
+  use less memory on the interpreter-only engine. The bundled list of about 250 services is joined
+  by the public [StevenBlack/hosts](https://github.com/StevenBlack/hosts) ad and malware list
+  (about 80,000 hosts), downloaded weekly to `/data/PS4Search/blocklist.txt`. Pop-ups that are
+  not the link you clicked are refused, and so are pages that send the tab to an ad site (script
+  redirects, hidden full-page ad links, pop-unders); addresses you type are never blocked. Site
+  information (the lock) shows how many requests were blocked and can turn blocking off for one
+  site, which also allows its pop-ups; Settings › Privacy turns it off everywhere. Ads a site
+  serves from its own domain (YouTube's, for example) are not blocked.
 - **Downloads**: selecting a download link saves the file to the PS4 instead of showing an
   error. `.pkg` files go to `/data/pkg`, where GoldHEN's Package Installer lists them; other
-  files go to `/data/PS4Search/Downloads`. Menu › Downloads shows progress and can cancel a
-  download or delete a saved file. Up to three downloads run at once.
+  files go to `/data/PS4Search/Downloads`. Files a download site starts in a hidden frame or in a
+  new tab count too (the empty tab closes again), and so do `.pkg` links a server mislabels.
+  Menu › Downloads shows progress and can cancel a download or delete a saved file. Up to three
+  downloads run at once.
 - **Searches that get past Google's robot check**: Google runs a heavy script before it shows
   results, which this interpreter-only engine cannot finish, so Google keeps showing "I'm not a
   robot". When that happens, PS4Search runs the same search on DuckDuckGo's lightweight
@@ -47,7 +54,8 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 - **PS4 system keyboard** for the address bar, search and text fields on pages, with the
   console's own languages and layouts. Confirming in a search box also submits the search.
   Password fields use the built-in keyboard, which hides what you type. If the system keyboard
-  cannot open, the built-in keyboard opens instead; Settings › Keyboard can also choose it always.
+  cannot open, the built-in keyboard opens instead and shows the PS4's error code; Settings ›
+  Keyboard can also choose it always.
 - **Address suggestions** from your bookmarks and history while you type on the built-in
   keyboard: press Up from the top key row, Left/Right to choose, Cross to open.
 - **Loading bar** under the toolbar while a page loads.
@@ -266,7 +274,7 @@ Key PS4Search sources (inside the patch, under `engine/gecko/orbisfox/fixtures/`
 `ps4search-tabs.js` (20-tab/3-live policy), `ps4search-memory.js` (memory-pressure governor),
 `ps4search-media.js` (HLS/DASH attach in a content-principal sandbox), `ps4search-update.js`
 (signed-manifest updater), `ps4search-eme.js` (ClearKey EME with CENC decryption), `ps4search-blocker.js`
-(third-party ad/tracker request blocking), plus changes to
+(ad/tracker request, pop-up and redirect blocking with the downloaded host list), plus changes to
 `browser-shell-host.js`, `browser-shell-ui.js`, `browser.xhtml`, `default-prefs.js` and the
 package identity.
 

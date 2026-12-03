@@ -44,6 +44,18 @@ test("downloads: which page responses are files", () => {
   assert(!want({status: 200, method: "POST", disposition: 1}), "POST responses cannot be fetched again");
   assert(!want({status: 200, type: "application/x-thing", supported: () => true}), "Gecko's own answer wins");
   assert(want({status: 200, type: "text/html", supported: () => false}));
+  // A .pkg address is a package even when the server mislabels it.
+  assert(want({status: 200, type: "text/plain", url: "https://cdn.example/games/My%20Game.pkg"}));
+  assert(want({status: 200, type: "", url: "https://cdn.example/a.PKG?token=1"}));
+  assert(!want({status: 200, type: "text/html", url: "https://site.example/page.pkg"}), "a web page that happens to end in .pkg");
+  assert(!want({status: 200, type: "text/plain", url: "https://site.example/?file=x.pkg"}), "only the path counts");
+  // Hidden download frames: plainly-binary files only, never PDFs or pages.
+  assert(want({status: 200, type: "application/octet-stream", frame: true}));
+  assert(want({status: 200, type: "application/force-download", frame: true}));
+  assert(want({status: 200, disposition: 1, type: "application/pdf", frame: true}), "attachment");
+  assert(want({status: 200, type: "text/plain", url: "https://cdn.example/x.pkg", frame: true}));
+  assert(!want({status: 200, type: "application/pdf", frame: true}), "an embedded PDF frame is not a download");
+  assert(!want({status: 200, type: "text/html", frame: true}));
 });
 
 test("downloads: file names are safe and unique", () => {
@@ -141,7 +153,7 @@ test("downloads: saved records are checked before they are listed", () => {
 });
 
 test("downloads: the response observer cancels file loads of tabs only and hands them over", () => {
-  const observers = {}, handed = [], Ci = {nsIHttpChannel: "http", nsIObserverService: "obs", nsIContentPolicy: {TYPE_DOCUMENT: 6}};
+  const observers = {}, handed = [], Ci = {nsIHttpChannel: "http", nsIObserverService: "obs", nsIContentPolicy: {TYPE_DOCUMENT: 6, TYPE_SUBDOCUMENT: 7}};
   const Cc = {"@mozilla.org/observer-service;1": {getService: () => ({addObserver: (o, t) => { observers[t] = o; }, removeObserver: (_o, t) => { delete observers[t]; }})}};
   const unobserve = Downloads.observe({Cc, Ci, tabFor: info => info.tab || null, onDownload: request => handed.push(request)});
   assert.deepEqual(Object.keys(observers).sort(), ["http-on-examine-cached-response", "http-on-examine-merged-response", "http-on-examine-response"]);
@@ -152,9 +164,13 @@ test("downloads: the response observer cancels file loads of tabs only and hands
   assert.equal(file.cancelled, 0x804b0002);
   assert.deepEqual(handed[0], {tab: "tab-1", url: "https://dl.example/files/tool.zip", referrer: "", name: "tool.zip", size: 2048});
   const page = channel({contentType: "text/html"}); observers["http-on-examine-response"].observe(page); assert.equal(page.cancelled, 0);
-  const frame = channel({loadInfo: {externalContentPolicyType: 7, tab: "tab-1"}}); observers["http-on-examine-response"].observe(frame); assert.equal(frame.cancelled, 0);
+  const framePage = channel({loadInfo: {externalContentPolicyType: 7, tab: "tab-1"}, contentType: "text/html"});
+  observers["http-on-examine-response"].observe(framePage); assert.equal(framePage.cancelled, 0, "an ordinary frame");
+  const frame = channel({loadInfo: {externalContentPolicyType: 7, tab: "tab-1"}, URI: {spec: "https://dl.example/get/game.pkg"}, contentType: "application/octet-stream"});
+  observers["http-on-examine-response"].observe(frame); assert.equal(frame.cancelled, 0x804b0002, "a download site's hidden download frame");
+  const script = channel({loadInfo: {externalContentPolicyType: 2, tab: "tab-1"}}); observers["http-on-examine-response"].observe(script); assert.equal(script.cancelled, 0, "scripts and images are never downloads");
   const shell = channel({loadInfo: {externalContentPolicyType: 6}}); observers["http-on-examine-response"].observe(shell); assert.equal(shell.cancelled, 0, "not a tab's load");
-  assert.equal(handed.length, 1);
+  assert.equal(handed.length, 2); assert.equal(handed[1].name, "game.pkg");
   unobserve(); assert.deepEqual(Object.keys(observers), []);
 });
 
