@@ -61,11 +61,13 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
   robot". When that happens, PS4Search runs the same search on DuckDuckGo's lightweight
   results page and sends Google searches there for a week. Choosing another search engine in
   Settings avoids Google altogether.
-- **PS4 system keyboard** for the address bar, search and text fields on pages, with the
-  console's own languages and layouts. Confirming in a search box also submits the search.
-  Password fields use the built-in keyboard, which hides what you type. If the system keyboard
-  cannot open, the built-in keyboard opens instead and shows the PS4's error code; Settings ›
-  Keyboard can also choose it always.
+- **Keyboard laid out and driven like the PS4's own** (0.3.6): a dark panel docked at the bottom
+  with a white text box and rounded keys. Cross types, Square deletes (hold to repeat), Triangle
+  is space, L1/R1 move the cursor, L2 is Shift (once for one capital, twice for caps lock), L3
+  switches to symbols, R2 goes and Options is Done. Address fields get `.`, `/` and `.com` keys.
+  Up/Down keep their column across the wide keys. The PS4 system keyboard is no longer used,
+  because the console refuses to start its dialog service for this app (`dialog setup 0x80b8000e`,
+  the same failure upstream OrbisFox saw); password fields hide what you type.
 - **Address suggestions** from your bookmarks and history while you type on the built-in
   keyboard: press Up from the top key row, Left/Right to choose, Cross to open.
 - **Loading bar** under the toolbar while a page loads.
@@ -160,10 +162,10 @@ SDK, Gecko, Rust, LLVM runtimes and FFmpeg sources (hash-checked). No proprietar
 | Right stick | Scroll |
 | Cross | Click |
 | Circle | Back out / Escape |
-| Square | Address bar (opens the PS4 keyboard; on the built-in keyboard, Up from the top key row picks a suggestion) |
+| Square | Address bar (on the keyboard, Up from the top key row picks a suggestion) |
 | Triangle | Reload; **play/pause in fullscreen** |
 | L1 / R1 | Previous / next tab (wraps from the last tab to the first); **seek 10 s in fullscreen** |
-| L2 / R2 | Back / forward (R2 = Enter while typing) |
+| L2 / R2 | Back / forward (while typing: L2 = Shift, R2 = Enter) |
 | R3 | Middle click (open link in a background tab) |
 | Options | Menu (All tabs, bookmarks, history, settings…) |
 | Options + Circle | Quit |

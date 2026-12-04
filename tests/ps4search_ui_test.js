@@ -191,66 +191,95 @@ function systemShell(extra = {}) {
     commitText: (value, submit) => { opened.push(["commit", value, submit]); return true; }, ...extra});
   t.opened = opened; return t;
 }
+const keys = t => t.$("keyboard-keys").children.map(row => row.children);
+const keyNamed = (t, id) => keys(t).flat().find(button => button.dataset.key === id);
+const selected = t => keys(t).flat().find(button => button.dataset.focused === "true")?.dataset.key;
 
-test("keyboard: the address bar opens the PS4 system keyboard, and its text is opened", () => {
+test("keyboard: the PS4 system keyboard is never opened; the built-in one is used for every field", () => {
   const t = systemShell();
   t.update("https://start.example/");
   t.ui.control("address");
-  assert(t.ui.isEditing()); assert(t.$("keyboard-panel").hidden, "the built-in keyboard stays closed");
-  assert.deepEqual(t.opened.slice(0, 2), [["address", "https://start.example/"], ["active", true]]);
-  t.ui.finishAddressKeyboard(2, "wiki.example");
-  assert(!t.ui.isEditing()); assert.deepEqual(t.calls.at(-1), ["navigate", "wiki.example"]);
-  assert.deepEqual(t.opened.at(-1), ["active", false]);
-});
-
-test("keyboard: cancelling the PS4 keyboard keeps the page and the old address", () => {
-  const t = systemShell();
-  t.update("https://start.example/");
-  t.ui.control("address"); t.ui.finishAddressKeyboard(3, "");
-  assert(!t.ui.isEditing()); assert.equal(t.$("address").value, "https://start.example/");
-  assert(!t.calls.some(call => call[0] === "navigate"));
-});
-
-test("keyboard: if the PS4 keyboard fails, the built-in one opens with the same draft and is used from then on", () => {
-  const t = systemShell();
-  t.update("https://start.example/");
-  t.ui.control("address"); t.ui.finishAddressKeyboard(4, "dialog setup 0x80b8000e");
-  assert(t.ui.isEditing()); assert(!t.$("keyboard-panel").hidden);
+  assert(!t.$("keyboard-panel").hidden, "the built-in keyboard opens");
   assert.equal(t.$("keyboard-draft").value, "https://start.example/");
-  assert.match(t.$("keyboard-note").textContent, /PS4 keyboard could not open \(dialog setup 0x80b8000e\), so/, "the reason is shown so it can be reported");
-  t.ui.control("cancel"); assert(!t.ui.isEditing());
-  const asked = t.opened.filter(call => call[0] === "address").length;
-  t.ui.control("address"); assert(!t.$("keyboard-panel").hidden, "straight to the built-in keyboard");
-  assert.equal(t.opened.filter(call => call[0] === "address").length, asked);
+  t.ui.control("cancel");
+  t.ui.editText("cats", {submit: true});
+  assert(!t.$("keyboard-panel").hidden);
+  assert(!t.opened.some(call => call[0] === "address" || call[0] === "text"), "no system keyboard request");
+  t.ui.control("cancel");
+  // Settings no longer offers a keyboard choice.
+  assert.equal(t.$("keyboard-system"), null); assert.equal(t.$("keyboard-builtin"), null);
 });
 
-test("keyboard: when the PS4 keyboard refuses to open, the built-in one opens at once", () => {
-  const t = systemShell({openKeyboard: () => false});
+test("keyboard: PS4 layout, every row the same width, with button hints on the keys", () => {
+  const t = shell();
   t.update("https://start.example/");
-  t.ui.control("address"); assert(t.ui.isEditing()); assert(!t.$("keyboard-panel").hidden);
+  t.ui.control("address");
+  const rows = keys(t);
+  assert.equal(rows.length, 5);
+  for (const row of rows) assert.equal(row.reduce((sum, key) => sum + Number(key.dataset.width), 0), 12, "12 grid units per row");
+  assert.deepEqual(rows[1].slice(0, 10).map(key => key.dataset.key).join(""), "qwertyuiop");
+  assert.equal(selected(t), "q", "starts on Q like the PS4");
+  assert.equal(keyNamed(t, "Delete").dataset.hint, "□"); assert.equal(keyNamed(t, "Space").dataset.hint, "△");
+  assert.equal(keyNamed(t, "Shift").dataset.hint, "L2"); assert.equal(keyNamed(t, "Enter").dataset.hint, "R2");
+  assert.equal(keyNamed(t, "Done").dataset.hint, "OPTIONS");
+  assert(keyNamed(t, ".com"), "address fields get a .com key"); assert(keyNamed(t, "/"));
+  keyNamed(t, "Clear").click(); keyNamed(t, ".com").click();
+  assert.equal(t.$("keyboard-draft").value, ".com");
+  t.ui.control("cancel");
+  t.ui.editText("", {start: 0, end: 0});
+  assert(!keyNamed(t, ".com"), "page text gets ordinary punctuation"); assert(keyNamed(t, "?"));
+  t.ui.control("cancel");
 });
 
-test("keyboard: page fields use the PS4 keyboard; search boxes submit, passwords stay on the built-in keyboard", () => {
-  const t = systemShell();
-  t.update("https://news.example/");
-  t.ui.editText("cats", {submit: true}); assert(t.$("keyboard-panel").hidden);
-  assert.deepEqual(t.opened.find(call => call[0] === "text"), ["text", "cats"]);
-  t.ui.finishAddressKeyboard(2, "dogs");
-  assert.deepEqual(t.opened.find(call => call[0] === "commit"), ["commit", "dogs", true]); assert(!t.ui.isEditing());
-  t.ui.editText("secret", {password: true});
-  assert(!t.$("keyboard-panel").hidden, "passwords are masked by the built-in keyboard");
-  assert.equal(t.opened.filter(call => call[0] === "text").length, 1);
-});
-
-test("settings: the keyboard choice saves, and Built-in keeps the PS4 keyboard closed", () => {
-  const t = systemShell();
+test("keyboard: L2 shifts one letter, twice locks capitals; L3 switches to symbols", () => {
+  const t = shell();
   t.update("https://start.example/");
-  t.ui.control("menu"); t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "settings").click();
-  assert.equal(t.$("keyboard-system").getAttribute("aria-pressed"), "true");
-  t.$("keyboard-builtin").click();
-  assert.equal(t.settings.keyboard, "builtin"); assert.equal(t.$("keyboard-builtin").getAttribute("aria-pressed"), "true");
-  t.ui.control("cancel"); t.ui.control("address");
-  assert(!t.$("keyboard-panel").hidden); assert(!t.opened.some(call => call[0] === "address"));
+  t.ui.control("address"); keyNamed(t, "Clear").click();
+  t.ui.control("shift");
+  assert.equal(keyNamed(t, "Shift").dataset.state, "on"); assert(keyNamed(t, "Q"), "capital keys shown");
+  t.ui.control("cross"); t.ui.control("cross");
+  assert.equal(t.$("keyboard-draft").value, "Qq", "Shift ends after one letter");
+  assert.equal(keyNamed(t, "Shift").dataset.state, undefined);
+  t.ui.control("shift"); t.ui.control("shift");
+  assert.equal(keyNamed(t, "Shift").dataset.state, "locked");
+  t.ui.control("cross"); t.ui.control("cross");
+  assert.equal(t.$("keyboard-draft").value, "QqQQ", "caps lock stays on");
+  t.ui.control("shift"); assert(keyNamed(t, "q"), "a third press turns it off");
+  t.ui.control("symbols"); assert(keyNamed(t, "#")); assert(keyNamed(t, "ABC"));
+  t.ui.control("symbols"); assert(keyNamed(t, "q"));
+  t.ui.control("cancel");
+});
+
+test("keyboard: Up/Down go to the key above or below; Options is Done, R2 goes", () => {
+  const t = shell();
+  t.update("https://start.example/");
+  t.ui.control("address");
+  for (let i = 0; i < 4; ++i) t.ui.control("right");
+  assert.equal(selected(t), "t");
+  t.ui.control("down"); assert.equal(selected(t), "g");
+  t.ui.control("down"); assert.equal(selected(t), "c", "the key below the middle of G, past the wide Shift key");
+  t.ui.control("down"); assert.equal(selected(t), "Space", "the wide space bar is below the middle letters");
+  t.ui.control("down"); assert.equal(selected(t), "5", "wraps to the top row");
+  t.ui.control("left"); t.ui.control("left"); t.ui.control("left"); t.ui.control("left"); t.ui.control("left");
+  assert.equal(selected(t), "Delete", "Left wraps around the row");
+  t.ui.control("menu");
+  assert(!t.ui.isEditing(), "Options is Done"); assert.deepEqual(t.calls.at(-1), ["navigate", "https://start.example/"]);
+  t.ui.control("address"); t.typeDraft("wiki.example"); t.ui.control("forward");
+  assert.deepEqual(t.calls.at(-1), ["navigate", "wiki.example"]);
+});
+
+test("keyboard: L2 and L3 reach the keyboard only while typing", () => {
+  const context = vm.createContext({});
+  vm.runInContext(read("browser-shell-model.js") + "\nthis.Model = OrbisFoxShellModel;", context);
+  const {Controller, TypingButtons} = context.Model;
+  const typing = new Controller();
+  typing.update(0, 0, true);
+  assert.deepEqual([...typing.update(TypingButtons.shift, 10, true)], ["shift"]);
+  assert.deepEqual([...typing.update(TypingButtons.shift, 20, true)], [], "held Shift does not repeat");
+  assert.deepEqual([...typing.update(TypingButtons.symbols, 30, true)], ["symbols"]);
+  const browsing = new Controller();
+  browsing.update(0, 0, false);
+  assert.deepEqual([...browsing.update(TypingButtons.shift | TypingButtons.symbols, 10, false)], [], "native chrome keeps Back and Find");
 });
 
 test("downloads: the menu opens Library › Downloads with progress, Cancel and Delete file", () => {
