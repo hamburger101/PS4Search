@@ -8517,7 +8517,7 @@ index 6559b68..d13891c 100644
  
  if __name__ == '__main__':
 diff --git a/src/native_chrome.cpp b/src/native_chrome.cpp
-index b6c49fa..bb4d0f7 100644
+index b6c49fa..ae998f6 100644
 --- a/src/native_chrome.cpp
 +++ b/src/native_chrome.cpp
 @@ -34,9 +34,11 @@ bool id(const char* text,size_t length){if(!length||length>=32)return false;for(
@@ -8535,7 +8535,7 @@ index b6c49fa..bb4d0f7 100644
  static_assert(sizeof(menuLabels)/sizeof(*menuLabels)==menuRows&&sizeof(menuCommands)/sizeof(*menuCommands)==menuRows,"menu rows");
  }
  bool prepare_native_chrome_font(const char* path){
-@@ -55,10 +57,14 @@ bool prepare_native_chrome_font(const char* path){
+@@ -55,10 +57,15 @@ bool prepare_native_chrome_font(const char* path){
  bool parse_chrome_scene(const char* wire,ChromeScene& result){
   if(!wire||strnlen(wire,4097)>4096)return false;
   ChromeScene next{};const char* p=wire;int version=0,fullscreen=0,web=0;
@@ -8547,12 +8547,13 @@ index b6c49fa..bb4d0f7 100644
 + if(version>=2){int zoom=0;if(!integer(p,zoom,'|')||zoom<50||zoom>200||zoom%10)return false;next.zoom=unsigned(zoom);}
 + if(version==3){ // Accent colour: exactly six lower-case hex digits.
 +  unsigned value=0;for(int i=0;i<6;++i){const char c=p[i];if(c>='0'&&c<='9')value=value*16+unsigned(c-'0');else if(c>='a'&&c<='f')value=value*16+unsigned(c-'a'+10);else return false;}
-+  if(p[6]!='|')return false;p+=7;next.accent={uint8_t(value>>16),uint8_t(value>>8),uint8_t(value),255};
++  if(p[6]!='|')return false;
++  p+=7;next.accent={uint8_t(value>>16),uint8_t(value>>8),uint8_t(value),255};
 + }
   bool active=false;for(auto& tab:next.tabs)if(*tab&&!strcmp(tab,next.active))active=true;if(!active)return false;
   while(*p){
    if(next.count==20)return false;
-@@ -113,7 +119,9 @@ uint32_t NativeChrome::input(uint32_t buttons,int x,int y){
+@@ -113,7 +120,9 @@ uint32_t NativeChrome::input(uint32_t buttons,int x,int y){
    if((pressed&8192)&&hover_>=0){const auto& c=scene_.controls[hover_];if(c.command>=10&&c.command<=12){swallowMiddle_=true;activate(c.command+10);}}
    if((pressed&1)&&hover_>=0){swallowPrimary_=true;pressed_=hover_;}
    if((released&1)&&swallowPrimary_&&pressed_>=0){const int which=pressed_;pressed_=-1;if(which==hover_&&unsigned(which)<scene_.count&&scene_.controls[which].enabled)activate(scene_.controls[which].command);}
@@ -8563,7 +8564,7 @@ index b6c49fa..bb4d0f7 100644
     unsigned index=0,total=0;for(auto& tab:scene_.tabs)if(*tab){if(!strcmp(tab,*desiredTab_?desiredTab_:scene_.active))index=total;++total;}
     if(total){const unsigned next=(index+((pressed&512)?total-1:1))%total;activate(10+int(next));}mask|=512|1024;
    }
-@@ -131,11 +139,11 @@ void NativeChrome::render(Surface surface){
+@@ -131,11 +140,11 @@ void NativeChrome::render(Surface surface){
   // Existing Gecko pixels preserve real text/favicons. Interaction decoration
   // and menu draw independently using immutable baked Noto pixels; no
   // Gecko widget/DOM/font object is touched here.
@@ -9016,10 +9017,10 @@ index 14201d9..bd1ad33 100644
          self.assertIn('state.keyboard.session.active() || state.keyboardInputQuarantine', main)
          self.assertIn('input.buttons == 0', main)
 diff --git a/tests/gecko_layout_test.py b/tests/gecko_layout_test.py
-index e1239a8..98e31ff 100644
+index e1239a8..18d38a7 100644
 --- a/tests/gecko_layout_test.py
 +++ b/tests/gecko_layout_test.py
-@@ -104,6 +104,55 @@ class GeckoLayoutTests(unittest.TestCase):
+@@ -104,6 +104,57 @@ class GeckoLayoutTests(unittest.TestCase):
                        for name in names}
              self.assertEqual(first, second)
  
@@ -9035,6 +9036,7 @@ index e1239a8..98e31ff 100644
 +                target.parent.mkdir(parents=True, exist_ok=True)
 +                target.write_text(subprocess.check_output(
 +                    ['git', '-C', str(CONFIGURE.SOURCE), 'show', CONFIGURE.REVISION + ':' + name], text=True))
++            original_socket = (root / names[2]).read_text()
 +            PATCH.patch_ps4search_download_speed(root)
 +            once = {name: (root / name).read_text() for name in names}
 +            PATCH.patch_ps4search_download_speed(root)
@@ -9070,7 +9072,8 @@ index e1239a8..98e31ff 100644
 +            PATCH.patch_ps4search_download_speed(root)
 +            self.assertEqual((root / names[1]).read_text(), source)
 +            # 0.3.7: no fixed receive window; the kernel's autotuning sizes it.
-+            self.assertNotIn('PR_SockOpt_RecvBufferSize', socket)
++            # Gecko's own receive-buffer option stays; the socket file is untouched.
++            self.assertEqual(socket, original_socket)
 +
      def test_orbis_webrender_declares_freetype_flags_without_changing_other_backends(self):
          name = 'gfx/webrender_bindings/moz.build'
@@ -9105,6 +9108,19 @@ index f7837e6..9a1bccb 100644
                  self.assertIn('profilePath = "/data/orbisfox/'+profile+'"',actual)
                  self.assertIn('cachePath = "/data/orbisfox/'+cache+'"',actual)
                  self.assertEqual(actual.count('profilePath = '),1)
+diff --git a/tests/mesa_webrender_test.py b/tests/mesa_webrender_test.py
+index 135d812..e6cf125 100644
+--- a/tests/mesa_webrender_test.py
++++ b/tests/mesa_webrender_test.py
+@@ -228,7 +228,7 @@ for(const capability of [undefined,false,0,1,'true',true]){
+  assert.equal(values.get('javascript.options.wasm'),false);
+  assert.equal(values.get('javascript.options.baselinejit'),false);
+  assert.equal(values.get('image.mem.shared.unmap.force-enabled'),true);
+- assert.equal(values.get('image.mem.surfacecache.max_size_kb'),48*1024);
++ assert.equal(values.get('image.mem.surfacecache.max_size_kb'),32*1024);
+  assert.equal(values.get('image.mem.surfacecache.min_expiration_ms'),5000);
+  assert.equal(values.get('image.mem.shared.unmap.min_expiration_ms'),5000);
+  assert.equal(values.get('media.memory_caches_combined_limit_kb'),32*1024);
 diff --git a/tests/native_chrome_test.py b/tests/native_chrome_test.py
 index a584cfb..f943e2a 100644
 --- a/tests/native_chrome_test.py
