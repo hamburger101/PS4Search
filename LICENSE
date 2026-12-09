@@ -1,0 +1,29 @@
+MIT License
+
+Copyright (c) 2026 PS4Search contributors
+
+Scope: this license applies to PS4Search's own material only: the files in this
+repository, and the PS4Search changes contained in patches/0001-ps4search.patch.
+The patch applies to OrbisFox (MIT, Copyright (c) 2026 OrbisFox contributors),
+and the built PKG contains Gecko (MPL-2.0), FFmpeg (LGPL-2.1-or-later), the
+homebrew SDK runtime (GPL-3.0-or-later), hls.js (Apache-2.0), dash.js
+(BSD-3-Clause), fonts under the SIL OFL 1.1 and other components. Those keep
+their own licenses and are not relicensed by this grant. See THIRD_PARTY.md.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

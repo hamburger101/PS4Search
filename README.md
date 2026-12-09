@@ -24,12 +24,23 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 | JavaScript video players (video.js, Shaka, hls.js, Plyr, JW Player) | Expected to work through MSE. See `testpages/players.html`. |
 | EME / DRM (Widevine, PlayReady, FairPlay) | **Not possible.** No licensed Widevine CDM exists for PS4/FreeBSD, and Sony's PlayReady is a private system library. Netflix, Disney+, Prime Video and Spotify will not play. |
 | EME ClearKey (`org.w3.clearkey`) | **Yes.** Gecko's own ClearKey module needs a plugin process, which this single-process build can't start. So PS4Search implements the EME API in page script and decrypts Common Encryption (`cenc`, AES-128-CTR) fragmented MP4 before it reaches MSE. It uses WebCrypto on HTTPS pages and software AES elsewhere. It works with dash.js and Shaka ClearKey streams. `cbcs` (common in HLS) is refused with a clear error. |
-| 20 tabs | **Yes.** Up to 20 open tabs. At most 3 are *loaded* at once (configurable 1–3). Other tabs are suspended and reload, with their scroll position, when selected. |
+| 20 tabs | **Yes.** Up to 20 open tabs. At most 3 are *loaded* at once (configurable 1–3). Other tabs are suspended and reload when selected, at the same scroll position and (0.4.0) with their Back and Forward pages. |
 | Low memory use | Lean Gecko cache prefs and no back/forward page cache. Tabs are suspended LRU-first. On low memory, PS4Search drops to one loaded tab and runs a shrinking GC. Since 0.3.5 the script heap is capped and the cleanup also starts when that budget runs low, so a heavy page gets an out-of-memory error instead of draining the console's memory. 0.3.7 lowers it further: script heap 384 MB (at most 448 MB of the PS4's direct memory), decoded-image cache 32 MB, two loaded tabs by default (three in Settings), at most 48 network connections (4 per site) and no fixed 1 MB socket buffer, so less is held in the PS4's kernel. After a run that did not exit normally, restored tabs stay unloaded until you select one, so a page that crashes cannot crash PS4Search again at every start. The built-in ad and tracker blocker keeps a lot of third-party script out of pages. |
 | Live streams (YouTube/Twitch live), WebSockets | Known OrbisFox problems, inherited. They may not work yet. |
 | WebGL, WebAssembly | Off (no GPU path, no JIT). |
 
 ### PS4Search features beyond the native browser
+- **Make it yours** (0.4.0, Settings › Appearance): four themes (Deep blue, Black, Graphite,
+  Light) and eight accent colours for PS4Search's own interface, including the selection marks
+  the toolbar draws. Home has four backgrounds, a clock, and switches for the clock and the
+  Recently visited tiles. Websites are not recoloured.
+- **Private tabs** (0.4.0, Options › New Private Tab): a private tab has its own cookie jar, site
+  storage and cache partition (a Gecko container). Its pages are not added to history, recently
+  closed tabs or the saved session, and their addresses are not written to the log or the crash
+  record. When the last private tab closes, the container's cookies and site data are deleted;
+  if PS4Search crashes first, they are deleted at the next start. Downloads and bookmarks you
+  make there are kept. A private tab does not hide your browsing from your network or from the
+  sites themselves.
 - **Ad, pop-up and redirect blocker**, on by default: third-party requests to well-known
   advertising and tracking services are cancelled before they are sent, so pages load faster and
   use less memory on the interpreter-only engine. The bundled list of about 250 services is joined
@@ -39,15 +50,16 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
   redirects, hidden full-page ad links, pop-unders); addresses you type are never blocked. Site
   information (the lock) shows how many requests were blocked and can turn blocking off for one
   site, which also allows its pop-ups; Settings › Privacy turns it off everywhere. Ads a site
-  serves from its own domain (YouTube's, for example) are not blocked.
+  serves from its own domain (YouTube's, for example) are not blocked. Settings › Privacy shows
+  the size and age of the list and how many requests were blocked since start and in total
+  (0.4.0); Home shows the total. `testpages/blocker.html` checks it on the console.
 - **Downloads**: selecting a download link saves the file to the PS4 instead of showing an
   error. `.pkg` files go to `/data/pkg`, where GoldHEN's Package Installer lists them; other
   files go to `/data/PS4Search/Downloads`. Files a download site starts in a hidden frame or in a
   new tab count too (the empty tab closes again), and so do `.pkg` links a server mislabels.
   Gecko's native downloader writes the data straight to the file on a background thread (0.3.5;
-  before, every chunk waited for the busy main thread and downloads stalled near 600 KB/s), and
-  connections ask for a 1 MB receive window, so download speed is set by the connection, not by
-  the interpreter-only engine. A download button at the top right of the
+  before, every chunk waited for the busy main thread and downloads stalled near 600 KB/s), so
+  download speed is set by the connection, not by the interpreter-only engine. A download button at the top right of the
   toolbar shows the overall percentage, speed and a progress bar (its tooltip adds the time left),
   then Done or Failed until you open Downloads; it opens Library › Downloads, which lists speed and
   time left per file and can cancel a download or delete a saved file. Up to three downloads run
@@ -72,7 +84,9 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
   keyboard: press Up from the top key row, Left/Right to choose, Cross to open.
 - **Loading bar** under the toolbar while a page loads.
 - **Per-site zoom**: zoom a page once and every page of that site opens at that zoom.
-- 20 tabs, plus an **All tabs** grid (Options › All tabs). The grid shows which tabs are loaded, suspended or playing.
+- 20 tabs, plus an **All tabs** grid (Options › All Tabs) of five by four cards. Each card shows a small
+  preview of the page, taken when you last left the tab (0.4.0), and whether the tab is loaded,
+  suspended, playing or private. Triangle closes the selected tab.
 - **Website mode**: Standard / Desktop sites / Mobile sites. Mobile sites are lighter and faster on PS4.
 - **Tabs kept loaded** setting (1–3), to trade memory for instant switching.
 - Session restore of all 20 tabs, with scroll position and zoom. Only one loads at startup.
@@ -163,11 +177,11 @@ SDK, Gecko, Rust, LLVM runtimes and FFmpeg sources (hash-checked). No proprietar
 | Cross | Click |
 | Circle | Back out / Escape |
 | Square | Address bar (on the keyboard, Up from the top key row picks a suggestion) |
-| Triangle | Reload; **play/pause in fullscreen** |
+| Triangle | Reload; **play/pause in fullscreen**; close the selected tab in All tabs |
 | L1 / R1 | Previous / next tab (wraps from the last tab to the first); **seek 10 s in fullscreen** |
 | L2 / R2 | Back / forward (while typing: L2 = Shift, R2 = Enter) |
 | R3 | Middle click (open link in a background tab) |
-| Options | Menu (All tabs, bookmarks, history, settings…) |
+| Options | Menu: New Tab, New Private Tab, All Tabs, Home, Fullscreen, Bookmarks, History, Recently Closed Tabs, Downloads, Find in Page, zoom, Close Current Tab, Settings, Quit |
 | Options + Circle | Quit |
 
 ## Auto-update
@@ -254,7 +268,8 @@ python -m http.server 8000 --directory testpages
 ```
 
 Then browse to `http://<PC-IP>:8000/`. The pages cover modern JS, codecs/MSE/EME, MP4 and
-fullscreen, plain-element HLS and DASH, site-provided players, DRM, and a 20-tab walkthrough.
+fullscreen, plain-element HLS and DASH, site-provided players, DRM, the ad and tracker blocker,
+and a 20-tab walkthrough.
 
 Host-side tests of PS4Search's own code (no console needed):
 
@@ -270,6 +285,9 @@ node tests/ps4search_update_test.js
 ```powershell
 node tests/ps4search_eme_test.js
 ```
+```powershell
+node tests/ps4search_ui_test.js
+```
 
 ## Repository layout
 
@@ -283,6 +301,7 @@ keys/update-public.txt         public half of the update signing key (built into
 tests/                         Node tests for tab policy, media attach, memory governor, updater, ClearKey EME, blocker, suggestions, shell integration and chrome UI
 tools/update-signing.js        update key generation and signed update.json publishing
 VERSION                        PS4Search version used by auto-update
+LICENSE, THIRD_PARTY.md        PS4Search's MIT license and the licenses of what it builds on
 testpages/                     on-console test suite
 tools/make_artwork.py          regenerates the PS4Search icon and splash
 ```
@@ -309,5 +328,5 @@ rebuilds incrementally.
 
 PS4Search's own code is MIT. The engine and dependencies keep their licenses: Gecko (MPL-2.0),
 FFmpeg (LGPL-2.1+), the homebrew SDK (GPL-3.0+), hls.js (Apache-2.0) and dash.js (BSD-3-Clause).
-See `engine/THIRD_PARTY.md` and `engine/LICENSES/`. If you distribute binary PKGs, you must also
+See [THIRD_PARTY.md](THIRD_PARTY.md), and `engine/THIRD_PARTY.md` and `engine/LICENSES/` for the exact pins and texts. If you distribute binary PKGs, you must also
 meet the LGPL/GPL corresponding-source obligations described there.

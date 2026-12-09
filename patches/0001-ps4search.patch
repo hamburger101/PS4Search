@@ -3846,10 +3846,10 @@ index a1a90f9..8a522f9 100644
  GCChunkMemoryStats gc_chunk_memory_stats();
  }
 diff --git a/gecko/orbisfox/fixtures/browser-shell-host.js b/gecko/orbisfox/fixtures/browser-shell-host.js
-index 3b4d1d8..7d4e39a 100644
+index 3b4d1d8..335a226 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-host.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-host.js
-@@ -166,7 +166,16 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -166,7 +166,21 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
    let keyboardReleasePending=false,pointerRequested=true;
    let lastX=host.cursorX,lastY=host.cursorY,lastButtons=0,lastDiagnostics="",diagnosticText="",lastNativeScene="";
    const tabs=[],started=Date.now();let tabMutation=false,bookmarks=null,history=null,settings=null,settingsAvailable=false;
@@ -3863,11 +3863,16 @@ index 3b4d1d8..7d4e39a 100644
 +  // PS4Search 0.3: ad/tracker blocking (per-site exceptions) and per-site zoom.
 +  let blockerExceptions=null,unobserveBlocker=null,siteZooms=null,etld=null,blockList=null,lastLink=null,linkWatcher=null;
 +  let downloads=null,unobserveDownloads=null,pendingDownloads=[],searchFallback=null,searchFallbackUntil=0;
++  // PS4Search 0.4.0: private tabs, tab previews and blocker totals.
++  let thumbs=null,thumbRevision=0,blockedSession=0,blockedTotal=0,blockedSaved=0,privateStore=null,privateUsed=false;
++  // Private tabs live in their own Gecko container (cookie jar, storage and
++  // cache partition), which is emptied when the last private tab closes.
++  const PRIVATE_CONTEXT=7141;
 +  const Cu=typeof Components!=="undefined"?Components.utils:null;
    const browserPrefs=()=>Cc["@mozilla.org/preferences-service;1"].getService(Ci.nsIPrefService);
    // Remember identity, not the old document/window graph. WeakMap keys do not
    // keep previous pages alive after Gecko releases their history/cache owners.
-@@ -191,6 +200,12 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -191,6 +205,12 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
        const apply=next=>{root.setIntPref("layout.css.prefers-color-scheme.content-override",{dark:0,light:1,system:2}[next.colorScheme]);
          root.setBoolPref("privacy.globalprivacycontrol.enabled",next.globalPrivacyControl===true);
          root.setIntPref("ui.prefersReducedMotion",next.reducedMotion?1:0);
@@ -3880,7 +3885,7 @@ index 3b4d1d8..7d4e39a 100644
          host.setCursorSpeed(next.cursorSpeed);};
        settings=new OrbisFoxShellModel.Settings(branch.getStringPref("settings","{}"),(serialized,next)=>{
          if(profile?.snapshot().ok!==true)throw Error("Settings require a persistent profile");
-@@ -199,7 +214,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -199,7 +219,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
          catch(error){branch.setStringPref("settings",previous);try{apply(oldSettings);savePreferences(service);}catch(_rollbackError){}throw error;}
        });
        apply(settings.snapshot());settingsAvailable=true;
@@ -3889,7 +3894,7 @@ index 3b4d1d8..7d4e39a 100644
      }catch(error){host.log("Browser UI: settings unavailable: "+String(error).slice(0,160));}
    };
    // "Open previous tabs": persist open web tabs only while the option is on,
-@@ -208,28 +223,75 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -208,28 +228,77 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      if(!settingsAvailable||(!force&&sessionFailures>=4))return;
      // A loading tab is saved by the address it is loading. Entries stay
      // within the limits sessionURLs accepts so one long URL cannot void all.
@@ -3899,6 +3904,7 @@ index 3b4d1d8..7d4e39a 100644
 -    const serialized=JSON.stringify(urls);if(serialized===lastSession)return;
 +    // PS4Search: all 20 tabs (live and suspended) with title, scroll and zoom.
 +    const entries=[];if(settings.snapshot().restoreSession)for(const tab of tabs){
++      if(tab.private)continue;
 +      if(!tab.element&&tab.saved){entries.push({...tab.saved,zoom:tab.zoom});continue;}
 +      const url=tab.model.busy?tab.model.requested:tab.model.location;const {scrollX,scrollY}=scrollOf(tab);
 +      entries.push({url,title:tab.model.title,scrollX,scrollY,zoom:tab.zoom});}
@@ -3921,11 +3927,11 @@ index 3b4d1d8..7d4e39a 100644
 +  // seconds and forced to disk by the native host, so they survive a crash of
 +  // the whole console; the next launch reports a session that did not exit.
 +  const LAST_SESSION="/data/PS4Search/last-session.json";
-+  const recordedUrl=()=>active?(active.model.busy?active.model.requested:active.model.location)||'':'';
++  const recordedUrl=()=>active&&!active.private?(active.model.busy?active.model.requested:active.model.location)||'':'';
 +  const recordSession=(clean=false)=>{
 +    if(!recorderStarted)return;
 +    const url=recordedUrl();let status='';try{status=String(host.memoryStatus||'');}catch(_){}
-+    try{host.recordSession(PS4SearchMemory.sessionRecord({url,title:active?.model.title,status,tabs:tabs.length,live:liveCount(),
++    try{host.recordSession(PS4SearchMemory.sessionRecord({url,title:active?.private?'Private tab':active?.model.title,status,tabs:tabs.length,live:liveCount(),
 +      downloads:(downloads?.list()||[]).filter(item=>item.state==='downloading').length,pressured:governor?.pressured===true,
 +      clean,started:recorderStarted,now:Date.now()}));lastRecord=Date.now();lastRecordedUrl=url;}
 +    catch(error){recorderStarted=0;host.log("PS4Search crash recorder: stopped: "+String(error).slice(0,160));}
@@ -3973,11 +3979,21 @@ index 3b4d1d8..7d4e39a 100644
 +      host.log("Browser UI: restored "+opened+" of "+entries.length+" previous web tabs ("+(crash?"none loaded after an unclean exit":"one live, others suspended")+")");}
 +    else if(untouched&&!crash&&settings.snapshot().homePage)load(settings.snapshot().homePage,first);
 +    startCrashRecorder();
++    if(privateStore?.value==='1')clearPrivateData('left over from the last run');
 +    if(crash)notice(active||first,crash+(entries.length?" Your tabs were kept but not opened, so that page cannot crash PS4Search again at start; select a tab to open it.":""));
    };
    const initializeBookmarks=()=>{
      try{
-@@ -263,6 +325,119 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -252,7 +321,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+     }catch(error){host.log("Browser UI: history storage unavailable: "+String(error).slice(0,160));}
+   };
+   const recordVisit=tab=>{
+-    if(!history||!gates().web||tab.closed)return;
++    if(!history||!gates().web||tab.closed||tab.private)return;
+     try{
+       const document=tab.nav?.document,uri=document?.documentURI;
+       if(!/^https?:\/\//i.test(uri||"")||document.nodePrincipal?.isSystemPrincipal!==false)return;
+@@ -263,6 +332,193 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
        history.visit(uri,document.title||tab.model.title);tab.lastHistoryKey=key;
      }catch(error){host.log("Browser UI: history save failed: "+String(error).slice(0,160));}
    };
@@ -4033,11 +4049,15 @@ index 3b4d1d8..7d4e39a 100644
 +        // sends this tab to another site. Stopped within 3 s of that pop-up.
 +        check:(top,host)=>{const tab=top.tab;if(!tab.popupAt||Date.now()-tab.popupAt>3000||!blockingOn(top.host)||!top.host)return false;
 +          if(siteOf(host)===siteOf(top.host))return false;tab.popupAt=0;return true;},
-+        onBlocked:(tab,host,page)=>{tab.blocked=(tab.blocked||0)+1;if(page)notice(tab,"Blocked a redirect to an ad site ("+host.slice(0,80)+")");}});
++        onBlocked:(tab,host,page)=>{tab.blocked=(tab.blocked||0)+1;++blockedSession;++blockedTotal;if(page)notice(tab,"Blocked a redirect to an ad site ("+host.slice(0,80)+")");}});
++      // Lifetime total, kept in the profile (written with the next profile save).
++      try{blockedTotal=blockedSaved=Math.max(0,Math.min(Number.MAX_SAFE_INTEGER,Math.floor(Number(browserPrefs().getBranch("orbisfox.browser.").getStringPref("blockedTotal","0"))||0)));}catch(_){}
 +      blockList=PS4SearchBlocker.listLoader({io:PS4SearchBlocker.geckoListIO({Cc,Ci,io,ssm}),online:()=>gates().web&&settings.snapshot().contentBlocking!==false,log:message=>host.log(message)});
 +    }catch(error){host.log("PS4Search blocker: unavailable: "+String(error).slice(0,160));}
 +  };
 +  const blockingOn=site=>settings.snapshot().contentBlocking!==false&&!(site&&blockerExceptions?.has(site));
++  const storeBlockedTotal=()=>{if(blockedTotal===blockedSaved)return false;
++    try{browserPrefs().getBranch("orbisfox.browser.").setStringPref("blockedTotal",String(blockedTotal));blockedSaved=blockedTotal;return true;}catch(_){return false;}};
 +  // PS4Search pop-up blocker. Gecko already refuses pop-ups without a click;
 +  // this also refuses the ones ad scripts open from a click on anything:
 +  // a new tab is allowed for the link that was actually clicked (target=_blank)
@@ -4054,8 +4074,78 @@ index 3b4d1d8..7d4e39a 100644
 +    // File hosts and big sites, and direct .pkg links, are not ad pop-ups.
 +    else if(target&&(PS4SearchBlocker.isProtected(target)||/^https?:\/\/[^?#]*\.pkg(?:[?#]|$)/i.test(spec)))allowed=true;
 +    if(allowed){if(opener&&target&&siteOf(target)!==siteOf(site))opener.popupAt=Date.now();return true;}
-+    if(opener){opener.blocked=(opener.blocked||0)+1;notice(opener,"Blocked a pop-up"+(target?" to "+target.slice(0,80):"")+". To allow pop-ups here, turn off blocking for this site in Site information (the lock in the address bar).");}
++    if(opener){opener.blocked=(opener.blocked||0)+1;++blockedSession;++blockedTotal;notice(opener,"Blocked a pop-up"+(target?" to "+target.slice(0,80):"")+". To allow pop-ups here, turn off blocking for this site in Site information (the lock in the address bar).");}
 +    host.log("PS4Search blocker: pop-up refused; no address logged");return false;
++  };
++  // PS4Search private tabs. The <browser> carries Gecko's container attribute
++  // (usercontextid), as Firefox's container tabs do; a tab only counts as
++  // private when Gecko confirms its context really is in that container.
++  const contextOf=element=>{
++    try{const attributes=element?.docShell?.getOriginAttributes?.()||element?.frameLoader?.browsingContext?.originAttributes;return Number(attributes?.userContextId)||0;}catch(_){return 0;}};
++  const clearPrivateData=(reason,keepMarker=false)=>{
++    try{
++      const service=Cc["@mozilla.org/clear-data-service;1"].getService(Ci.nsIClearDataService);
++      service.deleteDataFromOriginAttributesPattern({userContextId:PRIVATE_CONTEXT},{onDataDeleted(failed){
++        host.log("PS4Search private tabs: cookies and site data deleted ("+reason+") failedFlags="+(failed>>>0));
++        // The marker goes only when nothing private is open and the delete worked.
++        if(!keepMarker&&(failed>>>0)===0&&!tabs.some(tab=>tab.private))try{privateStore?.save("0");privateStore.value="0";privateUsed=false;}catch(_){}}});
++      return true;
++    }catch(error){host.log("PS4Search private tabs: deleting data failed: "+String(error).slice(0,160));return false;}
++  };
++  // Remembered in the profile before the first private page loads, so a crash
++  // cannot leave private cookies behind: the next start deletes them.
++  const markPrivateUsed=()=>{if(privateUsed)return;privateUsed=true;try{privateStore?.save("1");privateStore.value="1";}catch(_){}};
++  // Tab previews for All tabs: a small JPEG of the page, taken when the tab is
++  // left. The first capture is fenced: "probing" is saved to the profile before
++  // it and "ok" after, so if a capture ever takes PS4Search down, the next
++  // start finds "probing" and previews stay off.
++  const initializeThumbnails=()=>{
++    try{const store=prefStore("thumbnailProbe","");thumbs={state:store.value,save(value){this.state=value;try{store.save(value);}catch(_){}}};
++      if(thumbs.state==="probing"){thumbs.save("failed");host.log("PS4Search tabs: previews are off: the last capture did not finish");}}
++    catch(_){thumbs={state:"failed",save(){}};}
++  };
++  const pageKey=spec=>String(spec||"").replace(/#.*$/,"");
++  const captureThumbnail=tab=>{
++    if(!thumbs||thumbs.state==="failed"||settings.snapshot().tabPreviews===false||typeof ui?.captureThumbnail!=="function"||!tab?.element||tab.closed||tab.model.busy)return false;
++    try{
++      const document=tab.nav?.document;
++      if(document?.nodePrincipal?.isSystemPrincipal!==false||!/^https?:\/\//i.test(document.documentURI||""))return false;
++      if(thumbs.state!=="ok")thumbs.save("probing");
++      const data=ui.captureThumbnail(tab.element.contentWindow);
++      if(thumbs.state!=="ok")thumbs.save("ok");
++      if(typeof data!=="string"||!data.startsWith("data:image/")||data.length>65536)return false;
++      const key=pageKey(tab.model.location);
++      if(data!==tab.thumbnail||key!==tab.thumbnailFor){tab.thumbnail=data;tab.thumbnailFor=key;++thumbRevision;}
++      return true;
++    }catch(error){thumbs.save("failed");host.log("PS4Search tabs: previews are off: "+String(error).slice(0,160));return false;}
++  };
++  // Back/forward list across suspension (see ps4search-tabs.js). Gecko's
++  // history of this context is read when the tab is suspended; anything that
++  // cannot be read or does not match the page shown is ignored.
++  const nativeHistory=tab=>{
++    let list=null;try{list=tab.nav?.sessionHistory?.legacySHistory||null;}catch(_){}
++    if(!list)try{list=tab.element?.frameLoader?.browsingContext?.sessionHistory||null;}catch(_){}
++    const urls=[];let index=-1;
++    try{if(list&&list.count>0&&list.count<=64){for(let i=0;i<list.count;++i)urls.push(String(list.getEntryAtIndex(i).URI.spec));index=list.index;}}catch(_){urls.length=0;index=-1;}
++    return {urls,index};
++  };
++  const captureTrail=(tab,current)=>{
++    let native=nativeHistory(tab);const shown=tab.model.location;
++    // A page still loading is not in Gecko's list yet: it follows the page shown.
++    if(native.urls.length&&native.urls[native.index]===shown&&current!==shown){native.urls.length=native.index+1;native.urls.push(current);++native.index;}
++    else if(native.urls[native.index]!==current)native={urls:[current],index:0};
++    return PS4SearchTabs.mergeTrail(tab.trail||null,native.urls,native.index);
++  };
++  const trailBack=tab=>!!tab.trail&&tab.trail.index>0;
++  const trailForward=tab=>!!tab.trail&&tab.trail.index<tab.trail.urls.length-1;
++  // Load a kept entry in place of the current one, so Gecko's own list keeps
++  // matching the kept list's current position.
++  const trailGo=(tab,delta)=>{
++    const previous=tab.trail.index,index=previous+delta,url=tab.trail.urls[index];if(!url)return false;
++    // The position moves first: Gecko may report the new location before loadURI returns.
++    tab.trail.index=index;tab.trailPending=true;
++    if(load(url,tab,{loadFlags:Ci.nsIWebNavigation.LOAD_FLAGS_REPLACE_HISTORY??0x40}))return true;
++    tab.trail.index=previous;tab.trailPending=false;return false;
 +  };
 +  // PS4Search: a tab's own notice survives the stop of the load it replaced.
 +  const notice=(tab,message)=>{if(!tab||tab.closed)return;tab.model.message=message;tab.notice=tab.model.busy?message:null;};
@@ -4097,8 +4187,32 @@ index 3b4d1d8..7d4e39a 100644
    const icons=createOrbisFaviconCache(Cc,Ci,io,ssm,host,()=>gates().web);
    const tabAction=callback=>{
      if(tabMutation){host.log("Browser UI: overlapping tab operation rejected");return false;}
-@@ -350,14 +525,23 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -290,15 +546,17 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+   };
+   const load=(text,tab=active,options={})=>action(()=>{
+     if(!tab||tab.closed||!tab.nav)throw new Error("Content tab not ready");const uri=checkedURI(text);
++    if(tab.privateFailed&&uri.spec!==OrbisFoxShellModel.HOME)throw new Error("Private tabs are not available in this build");
++    if(tab.private&&uri.spec!==OrbisFoxShellModel.HOME)markPrivateUsed();
+     tab.beforeLoad=documentID(tab.nav.document);tab.reported=false;tab.model.begin(uri.spec);
+     const principal=options.triggeringPrincipal?.isSystemPrincipal===false?options.triggeringPrincipal:
+       uri.scheme==="file"?ssm.createContentPrincipal(uri,{}):ssm.createNullPrincipal({});
+     try{tab.nav.loadURI(uri,{...options,triggeringPrincipal:principal});}catch(error){tab.model.busy=false;throw error;}
+-    host.log("Browser UI: tab="+tab.id+" accepted content navigation "+uri.spec+"; completion not assumed");return true;
++    host.log("Browser UI: tab="+tab.id+" accepted content navigation "+(tab.private?"(private tab)":uri.spec)+"; completion not assumed");return true;
+   });
+   const observeNetworking=createOrbisPageNetworkObserver(host,(document,tab)=>document.defaultView?.top===tab.element.contentWindow);
+   const reportPageResources=tab=>{
+-    if(host.diagnosticsEnabled!==true)return;
++    if(host.diagnosticsEnabled!==true||tab.private)return;
+     observeNetworking(tab.nav?.document,tab);
+     const document=tab.nav?.document;if(!document||resourcesObserved.has(document))return;resourcesObserved.add(document);
+     try{
+@@ -348,23 +606,35 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+     if(e.getAttribute("type")!=="content"||e.hasAttribute("remote")||e.hasAttribute("maychangeremoteness"))throw new Error("Content remoteness attribute forbidden");
+     const bc=e.frameLoader?.browsingContext;
      if(!bc||bc.isContent!==true||bc.useRemoteTabs||bc.useRemoteSubframes)throw new Error("Separate nonremote content context required");
++    if(tab.private&&contextOf(e)!==PRIVATE_CONTEXT){tab.privateFailed=true;if(tab.pending!==null&&tab.pending!=="home")tab.pending="home";
++      host.log("PS4Search private tabs: Gecko did not confirm the private container; the tab stays on Home");}
      tab.nav=e.docShell.QueryInterface(Ci.nsIWebNavigation);tab.progress=e.docShell.QueryInterface(Ci.nsIWebProgress);
      e.addEventListener?.('DOMContentLoaded',event=>observeNetworking(event.originalTarget||event.target,tab),true);
 +    // PS4Search: plain <video src="*.m3u8|*.mpd"> fails in Gecko; attach hls.js/dash.js (MSE).
@@ -4110,6 +4224,7 @@ index 3b4d1d8..7d4e39a 100644
 +        if(flags&Ci.nsIWebProgressListener.STATE_START){tab.notice=null;tab.formDirty=false;tab.model.busy=true;tab.model.message="Loading…";tab.model.issuer="";tab.tlsSecure=false;tab.blocked=0;tab.loadProgress=0;}
          if(flags&Ci.nsIWebProgressListener.STATE_STOP){
 -          tab.model.stopped(status,tab.nav?.document?.documentURI);host.log("Browser UI: tab="+tab.id+" content document stop status=0x"+(status>>>0).toString(16));
++          tab.trailPending=false;
 +          tab.model.stopped(status,tab.nav?.document?.documentURI);if(tab.notice){tab.model.message=tab.notice;tab.notice=null;}host.log("Browser UI: tab="+tab.id+" content document stop status=0x"+(status>>>0).toString(16));
            tab.securityDirty=true;reportPageResources(tab);
            if((status>>>0)===0)recordVisit(tab);
@@ -4123,10 +4238,23 @@ index 3b4d1d8..7d4e39a 100644
            if(request&&/^https:\/\//.test(tab.model.requested))try{
              const channel=request.QueryInterface(Ci.nsIChannel),info=channel.securityInfo;
              if(info){const tls=info.QueryInterface(Ci.nsITransportSecurityInfo);
-@@ -373,12 +557,17 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+               // Identity details only from a verified connection for this document.
+               try{tab.tlsSecure=!!(tls.securityState&Ci.nsIWebProgressListener.STATE_IS_SECURE)&&(status>>>0)===0;const cert=tab.tlsSecure?tls.serverCert:null;
+                 tab.model.issuer=String(cert?.issuerOrganization||cert?.issuerCommonName||"").slice(0,120);}catch(_){tab.tlsSecure=false;tab.model.issuer="";}
+-              host.log("Browser UI: actual HTTPS document evidence "+JSON.stringify({tab:tab.id,uri:channel.URI.spec,status:status>>>0,
++              host.log("Browser UI: actual HTTPS document evidence "+JSON.stringify({tab:tab.id,uri:tab.private?"(private tab)":channel.URI.spec,status:status>>>0,
+                 secure:!!(tls.securityState&Ci.nsIWebProgressListener.STATE_IS_SECURE),errorCode:tls.errorCode,errorName:tls.errorCodeString,
+                 protocol:tls.protocolVersion,chainLength:tls.succeededCertChain.length,builtinRoot:tls.isBuiltCertChainRootBuiltInRoot,serverCertificate:!!tls.serverCert}));}
+             else host.log("Browser UI: HTTPS stop has no transport security info; status=0x"+(status>>>0).toString(16));
+@@ -373,12 +643,22 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
        },
        onLocationChange(web,request,location,flags=0){if(!tab.closed&&web.DOMWindow===e.contentWindow&&location){tab.securityDirty=true;
          tab.model.locationChanged(location.spec);tab.model.requested=location.spec;
++        // Kept back/forward list: a load the shell started from it lands on its
++        // current entry; any other new page drops the entries ahead of it.
++        if(tab.trail){
++          if(tab.trailPending){tab.trailPending=false;if(PS4SearchTabs.validURL(location.spec))tab.trail.urls[tab.trail.index]=location.spec;}
++          else if(location.spec!==tab.trail.urls[tab.trail.index]&&trailForward(tab))tab.trail.urls.length=tab.trail.index+1;}
 +        if(!tab.robotFallback){const terms=PS4SearchSearch.robotCheckQuery(location.spec);if(terms!==null)tab.robotFallback=PS4SearchSearch.fallbackURL(terms);}
          if(flags&Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)recordVisit(tab);
 +        else applySiteZoom(tab);
@@ -4143,7 +4271,7 @@ index 3b4d1d8..7d4e39a 100644
      bc.isActive=tab===active;
      // nsSecureBrowserUI is created lazily; create it before the first commit
      // so its state is computed for this tab's documents.
-@@ -386,18 +575,107 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -386,18 +666,110 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      host.log("Browser UI: tab="+tab.id+" genuine separate nonremote context bound");
      if(tab.pending!==null){const pending=tab.pending;tab.pending=null;load(pending,tab);}return true;
    };
@@ -4194,11 +4322,13 @@ index 3b4d1d8..7d4e39a 100644
 +    const {scrollX,scrollY}=scrollOf(tab);
 +    const url=tab.model.busy?tab.model.requested:tab.model.location;
 +    tab.saved={url,title:tab.model.title,scrollX,scrollY};
++    try{tab.trail=captureTrail(tab,url);}catch(_){tab.trail=null;}
 +    if(tab.progress&&tab.listener)try{tab.progress.removeProgressListener(tab.listener);}catch(error){host.log("ERROR: suspend listener cleanup: "+error);}
 +    if(tab.nav)try{tab.nav.stop(Ci.nsIWebNavigation.STOP_ALL);}catch(error){host.log("ERROR: suspend stop: "+error);}
 +    if(textTarget?.tab===tab)textTarget=null;
 +    ui.removeContent(tab.id);tab.nav=tab.progress=tab.listener=tab.element=tab.beforeLoad=null;tab.pending=null;
 +    tab.model.busy=false;tab.model.error="";tab.model.message="Suspended to save memory · select to reload";
++    tab.model.history(trailBack(tab),trailForward(tab));
 +    host.log("PS4Search tabs: suspended "+tab.id+" ("+reason+"); live="+liveCount()+"/"+effectiveLimit());return true;
 +  };
 +  // Hard invariant before any new content context: at most MAX_LIVE_TABS live.
@@ -4215,8 +4345,8 @@ index 3b4d1d8..7d4e39a 100644
 +  };
 +  const resumeTab=tab=>{
 +    if(tab.element)return tab;ensureRoom(active?.id);
-+    tab.element=ui.createContent(tab.id,null);tab.created=Date.now();tab.reported=false;
-+    tab.pending=tab.saved?.url||OrbisFoxShellModel.HOME;tab.restoreScroll={x:tab.saved?.scrollX||0,y:tab.saved?.scrollY||0};
++    tab.element=ui.createContent(tab.id,null,{context:tab.private?PRIVATE_CONTEXT:0});tab.created=Date.now();tab.reported=false;
++    tab.pending=tab.saved?.url||OrbisFoxShellModel.HOME;tab.trailPending=!!tab.trail;tab.restoreScroll={x:tab.saved?.scrollX||0,y:tab.saved?.scrollY||0};
 +    tab.model.message="Reloading suspended tab…";
 +    if(bindTab(tab)){const context=tab.element.frameLoader?.browsingContext;if(context)context.fullZoom=tab.zoom/100;}
 +    host.log("PS4Search tabs: resumed "+tab.id+"; live="+liveCount());return tab;
@@ -4227,12 +4357,17 @@ index 3b4d1d8..7d4e39a 100644
 -    ui.selectContent(id);host.setPointerInputEnabled(true);host.log("Browser UI: selected real tab "+id);return true;
 +    if(!tab)throw new Error("Unknown tab");if(!tab.element)resumeTab(tab);
 +    // The tab being left was in use until now (least-recently-used order).
-+    if(active&&active!==tab)active.lastActive=Date.now();
++    if(active&&active!==tab){active.lastActive=Date.now();captureThumbnail(active);}
 +    host.setPointerInputEnabled(false);textTarget=null;active=tab;tab.lastActive=Date.now();lastScroll="";
 +    ui.selectContent(id);host.setPointerInputEnabled(true);host.log("Browser UI: selected real tab "+id);enforceLimit();return true;
    });
 -  const newTab=(initial="home",openWindowInfo=null,background=false)=>{
 -    if(tabs.length>=OrbisFoxShellModel.MAX_TABS)throw new Error("Three real-tab limit reached; close a tab first");
+-    const id=tabs.length===0?"content":"content-"+(++serial),element=tabs.length===0?ui.contentElement():ui.createContent(id,openWindowInfo);
+-    const tab={id,element,model:new OrbisFoxShellModel.State(),nav:null,progress:null,listener:null,pending:initial,beforeLoad:null,reported:false,closed:false,created:Date.now(),zoom:settings.snapshot().defaultZoom||100};
+-    const previous=active;tabs.push(tab);
+-    try {if(background&&previous)ui.selectContent(previous.id);else if(!selectTab(id))throw new Error("Unable to select new tab");bindTab(tab);const context=element.frameLoader?.browsingContext;if(context)context.fullZoom=tab.zoom/100;return tab;}
+-    catch(error){tabs.splice(tabs.indexOf(tab),1);dispose(tab);active=previous;if(previous)ui.selectContent(previous.id);throw error;}
 +  const newTab=(initial="home",openWindowInfo=null,background=false,options={})=>{
 +    if(tabs.length>=OrbisFoxShellModel.MAX_TABS)throw new Error("20-tab limit reached; close a tab first");
 +    if(options.suspended){
@@ -4244,12 +4379,9 @@ index 3b4d1d8..7d4e39a 100644
 +      tabs.push(tab);return tab;
 +    }
 +    if(tabs.length)ensureRoom(active?.id);
-     const id=tabs.length===0?"content":"content-"+(++serial),element=tabs.length===0?ui.contentElement():ui.createContent(id,openWindowInfo);
--    const tab={id,element,model:new OrbisFoxShellModel.State(),nav:null,progress:null,listener:null,pending:initial,beforeLoad:null,reported:false,closed:false,created:Date.now(),zoom:settings.snapshot().defaultZoom||100};
--    const previous=active;tabs.push(tab);
--    try {if(background&&previous)ui.selectContent(previous.id);else if(!selectTab(id))throw new Error("Unable to select new tab");bindTab(tab);const context=element.frameLoader?.browsingContext;if(context)context.fullZoom=tab.zoom/100;return tab;}
--    catch(error){tabs.splice(tabs.indexOf(tab),1);dispose(tab);active=previous;if(previous)ui.selectContent(previous.id);throw error;}
-+    const tab={id,element,model:new OrbisFoxShellModel.State(),nav:null,progress:null,listener:null,pending:initial,beforeLoad:null,reported:false,closed:false,created:Date.now(),lastActive:Date.now(),zoom:settings.snapshot().defaultZoom||100};
++    const isPrivate=options.private===true&&tabs.length>0;
++    const id=tabs.length===0?"content":"content-"+(++serial),element=tabs.length===0?ui.contentElement():ui.createContent(id,openWindowInfo,{context:isPrivate?PRIVATE_CONTEXT:0});
++    const tab={id,element,model:new OrbisFoxShellModel.State(),nav:null,progress:null,listener:null,pending:initial,beforeLoad:null,reported:false,closed:false,created:Date.now(),lastActive:Date.now(),zoom:settings.snapshot().defaultZoom||100,private:isPrivate};
 +    const previous=active;if(openWindowInfo&&previous)tab.opener=previous;tabs.push(tab);
 +    try {if(background&&previous)ui.selectContent(previous.id);else if(!selectTab(id))throw new Error("Unable to select new tab");bindTab(tab);const context=element.frameLoader?.browsingContext;if(context)context.fullZoom=tab.zoom/100;
 +      // Background tabs: enforce the live limit on a later tick, after the
@@ -4259,22 +4391,25 @@ index 3b4d1d8..7d4e39a 100644
    };
    const closeStep=(phase,operation)=>{
      let start=null;try{if(host.diagnosticsEnabled===true)start=chrome.docShell.domWindow.performance.now();}catch(_){}
-@@ -417,8 +695,12 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -416,9 +788,14 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+   const closeTab=(id=active?.id)=>action(()=>{
      if(ui.isEditing())throw new Error("Finish editing before closing a tab");if(tabs.length<=1)throw new Error("Keep one real tab; use Exit to close browser");
      const index=tabs.findIndex(t=>t.id===id);if(index<0)throw new Error("Unknown tab");const tab=tabs[index];
-     const selected=tab===active;closedTabs.push(tab.model.location,tab.model.title);tab.closed=true;tabs.splice(index,1);
+-    const selected=tab===active;closedTabs.push(tab.model.location,tab.model.title);tab.closed=true;tabs.splice(index,1);
 -    if(selected)closeStep('select-replacement',()=>selectTab(tabs[Math.min(index,tabs.length-1)].id));
 -    dispose(tab);host.log("Browser UI: real tab closed "+id);return true;
++    const selected=tab===active;if(!tab.private)closedTabs.push(tab.model.location,tab.model.title);tab.closed=true;tabs.splice(index,1);
 +    const replacement=tabs[Math.min(index,tabs.length-1)];
 +    // PS4Search: a suspended replacement needs a content context; release the
 +    // closing tab's context first so the three-context bound is never exceeded.
 +    if(selected&&!replacement.element){dispose(tab);closeStep('select-replacement',()=>selectTab(replacement.id));}
 +    else{if(selected)closeStep('select-replacement',()=>selectTab(replacement.id));dispose(tab);}
++    if(tab.private&&privateUsed&&!tabs.some(item=>item.private))clearPrivateData("last private tab closed");
 +    host.log("Browser UI: real tab closed "+id);return true;
    });
    const validField=field=>field?.isConnected&&field.ownerDocument?.nodePrincipal.isSystemPrincipal===false&&!field.disabled&&!field.readOnly&&
      (field.localName==="textarea"||field.localName==="input"&&["text","search","email","url","tel","password"].includes(field.type));
-@@ -430,7 +712,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -430,7 +807,9 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
      const field=doc.activeElement;
      if(!validField(field)||hit!==field||field.value.length>512)return false;
      textTarget={tab:active,field,document:doc,rootDocument:active.nav.document,draft:field.value};
@@ -4285,7 +4420,7 @@ index 3b4d1d8..7d4e39a 100644
        start:field.selectionStart??field.value.length,end:field.selectionEnd??field.value.length});return true;
    });
    const updateText=(text,start,end)=>{
-@@ -479,14 +763,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -479,14 +858,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
         target.document.activeElement!==field||field.value!==target.draft)throw new Error('Page text target changed; Enter not sent');
      host.sendEnter();textTarget=null;return true;
    });
@@ -4307,7 +4442,15 @@ index 3b4d1d8..7d4e39a 100644
    });
    const popup=(uri,info,where,flags,principal,policy,loadNow=false,referrer=null)=>{
      if(tabMutation)throw new Error("Tab operation already in progress");tabMutation=true;
-@@ -508,8 +797,45 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -501,15 +885,53 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+     if(uri&&uri.spec!=="about:blank")checkedURI(uri.spec);if(principal?.isSystemPrincipal===true)throw new Error("System-principal popup rejected");
+     if(flags&locations.OPEN_NO_REFERRER){referrer=Cc["@mozilla.org/referrer-info;1"].createInstance(Ci.nsIReferrerInfo);referrer.init(0,false,null);}
+     const created=where!==locations.OPEN_CURRENTWINDOW;
+-    const tab=created?newTab(null,info,where===locations.OPEN_NEWTAB_BACKGROUND):active;
++    const tab=created?newTab(null,info,where===locations.OPEN_NEWTAB_BACKGROUND,{private:active?.private===true}):active;
+     if(!tab||!bindTab(tab)){if(created&&tab)closeTab(tab.id);throw new Error("Popup docshell not synchronously ready");}
+     if(loadNow&&!load(uri.spec,tab,{triggeringPrincipal:principal,policyContainer:policy,referrerInfo:referrer})) {if(created)closeTab(tab.id);throw new Error("Popup navigation rejected");}
+     host.log("Browser UI: popup bridge returned bounded context tab="+tab.id+" created="+created);
      return tab;
      } finally {tabMutation=false;}
    };
@@ -4344,7 +4487,8 @@ index 3b4d1d8..7d4e39a 100644
 +    globalThis.load("/app0/assets/ps4search-update.js");globalThis.load("/app0/assets/ps4search-eme.js");globalThis.load("/app0/assets/ps4search-blocker.js");
 +    globalThis.load("/app0/assets/ps4search-search.js");globalThis.load("/app0/assets/ps4search-downloads.js");
 +    governor=new PS4SearchMemory.Governor(PS4SearchTabs.DEFAULT_LIVE_TABS);
-+    closedTabs=new OrbisFoxShellModel.ClosedTabs();initializeBookmarks();initializeHistory();initializeSettings();initializeSiteZoom();initializeBlocker();initializeDownloads();initializeSearchFallback();
++    closedTabs=new OrbisFoxShellModel.ClosedTabs();initializeBookmarks();initializeHistory();initializeSettings();initializeSiteZoom();initializeBlocker();initializeDownloads();initializeSearchFallback();initializeThumbnails();
++    try{privateStore=prefStore("privateTabsUsed","0");}catch(_){privateStore=null;}
 +    governor.setPreferred(PS4SearchTabs.clampLive(settings.snapshot().liveTabs));
 +    try{unobserveMemory=PS4SearchMemory.observe({Cc,Ci,Cu,governor,onLimit:()=>{pendingShrink=true;},log:message=>host.log(message)});}
 +    catch(error){host.log("PS4Search memory: observer unavailable: "+String(error).slice(0,160));}
@@ -4354,7 +4498,7 @@ index 3b4d1d8..7d4e39a 100644
      host.setDiagnosticsEnabled?.(host.diagnosticsEnabled===true);
      controls=new OrbisFoxShellModel.Controller();chrome=host.createChromeBrowser(1280,720);
      chrome.loadURI(io.newURI(CHROME),{triggeringPrincipal:ssm.getSystemPrincipal()});
-@@ -533,7 +859,8 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -533,7 +955,8 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
            const candidate=win.wrappedJSObject.OrbisFoxShell;
            if(!candidate?.ready||!candidate.contentElement()?.docShell){if(Date.now()-started>15000)throw new Error("Chrome/content readiness timeout");return;}
            ui=candidate;
@@ -4364,7 +4508,7 @@ index 3b4d1d8..7d4e39a 100644
              settings:()=>({...settings.snapshot(),diagnostics:host.diagnosticsEnabled===true}),
              setDiagnostics:value=>action(()=>{host.setDiagnosticsEnabled(value===true);return true;}),
              clearDiagnosticLogs:()=>{host.setDiagnosticsEnabled(false);return createOrbisLogCleaner(Cc,Ci)();},
-@@ -542,11 +869,33 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -542,11 +965,41 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
                // the old default (and the current tab); manual zooms are kept.
                if(changes.defaultZoom!==undefined)for(const tab of tabs){const context=tab.element?.frameLoader?.browsingContext;
                  if(context&&(tab===active||tab.zoom===oldZoom)){tab.zoom=changes.defaultZoom;context.fullZoom=tab.zoom/100;}}
@@ -4374,8 +4518,16 @@ index 3b4d1d8..7d4e39a 100644
 +            updateStatus:()=>updater?.status()||{state:"unconfigured",message:"Updates are unavailable in this build",current:"",mode:settings.snapshot().autoUpdate,configured:false,available:null,progress:null,readyPath:null,lastCheck:0,revision:0},
 +            checkUpdates:()=>{if(!updater?.configured||!gates().web)return false;updater.check({userInitiated:true}).catch(()=>{});return true;},
 +            // PS4Search tab overview: every open tab, live or suspended.
-+            tabList:()=>tabs.map(tab=>({id:tab.id,title:tab.model.title,location:tab.model.location,live:!!tab.element,active:tab===active,
-+              playing:!!tab.element&&cachedPlaying(tab),favicon:icons.request(tab.model.location,tab.nav?.document)})),
++            tabList:()=>tabs.map(tab=>({id:tab.id,title:tab.model.title,location:tab.model.location,live:!!tab.element,active:tab===active,private:tab.private===true,
++              playing:!!tab.element&&cachedPlaying(tab),favicon:icons.request(tab.model.location,tab.nav?.document),
++              thumbnail:tab.thumbnail&&tab.thumbnailFor===pageKey(tab.model.location)&&settings.snapshot().tabPreviews!==false?tab.thumbnail:""})),
++            // "off": switched off in Settings; "failed": a capture did not finish once, so they stay off.
++            thumbnailState:()=>settings.snapshot().tabPreviews===false?"off":thumbs?.state==="failed"?"failed":"on",
++            thumbnailRevision:()=>thumbRevision,captureActiveThumbnail:()=>captureThumbnail(active),
++            newPrivateTab:()=>tabAction(()=>newTab("home",null,false,{private:true})),
++            // Settings › Privacy and Home: what the blocker is working with.
++            blockerStatus:()=>({available:!!unobserveBlocker,enabled:settings.snapshot().contentBlocking!==false,bundled:PS4SearchBlocker.HOSTS.size,
++              downloaded:blockList?.count||0,updated:blockList?.updated||0,loading:["parse","fill","fetching"].includes(blockList?.state),session:blockedSession,total:blockedTotal}),
 +            liveTabs:()=>({live:liveCount(),limit:effectiveLimit(),max:PS4SearchTabs.MAX_LIVE_TABS,tabs:tabs.length,maxTabs:OrbisFoxShellModel.MAX_TABS,pressured:governor?.pressured===true}),
 +            seekMedia:delta=>action(()=>{
 +              const document=active?.nav?.document;if(!gates().web||document?.nodePrincipal?.isSystemPrincipal!==false||![-10,10].includes(delta))throw Error('No active web media');
@@ -4400,7 +4552,7 @@ index 3b4d1d8..7d4e39a 100644
                if(tabs.length<OrbisFoxShellModel.MAX_TABS){const tab=newTab(item.url);if(tab.pending!==item.url&&tab.model.requested!==item.url)return false;}
                else if(!load(item.url))return false;
                closedTabs.remove(index);return true;}),
-@@ -561,7 +910,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -561,7 +1014,19 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
                if(!mask)throw Error("Site data clearing unavailable");
                service.deleteData(mask,{onDataDeleted(failed){host.log("Browser UI: cookies/site data cleared failedFlags="+(failed>>>0));try{done?.((failed>>>0)===0);}catch(_){}}});
                return true;}),
@@ -4421,7 +4573,7 @@ index 3b4d1d8..7d4e39a 100644
              find:(text,backwards=false)=>action(()=>{if(typeof text!=='string'||!text.trim()||text.length>512)throw Error('Enter text to find');const finder=active.nav.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIWebBrowserFind);finder.searchString=text;finder.wrapFind=true;finder.findBackwards=!!backwards;const found=finder.findNext();active.model.message=found?'Match found':'No match found';return found;}),
              exitContentFullscreen:()=>action(()=>{chrome.docShell.domWindow.windowUtils.exitFullscreen();return true;}),
              escape:()=>action(()=>{host.sendEscape();return true;}),pointer:value=>{pointerRequested=value;host.setPointerInputEnabled(value&&!keyboardReleasePending);},
-@@ -571,13 +932,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -571,13 +1036,15 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
              removeBookmark:url=>action(()=>{if(!bookmarks)throw Error("Bookmark storage unavailable");bookmarks.remove(url);return true;}),
              clearHistory:()=>action(()=>{if(!history)throw Error("History storage unavailable");history.clear();
                // Clearing history also forgets closed tabs and the saved session list.
@@ -4440,7 +4592,7 @@ index 3b4d1d8..7d4e39a 100644
                try{if(media.paused){host.log('Browser media command: play requested; awaiting actual result');media.play().then(()=>host.log('Browser media command: play resolved paused='+media.paused+' time='+media.currentTime),error=>host.log('Browser media command: play rejected '+String(error).slice(0,180)));}
                  else{media.pause();host.log('Browser media command: pause requested paused='+media.paused);}return true;
                }finally{handling.destruct();}
-@@ -587,6 +950,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -587,6 +1054,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
                const added=bookmarks.toggle(active.model.location,active.nav.document?.title||active.model.title);
                active.model.message=added?"Bookmark saved":"Bookmark removed";return true;
              }),
@@ -4448,8 +4600,17 @@ index 3b4d1d8..7d4e39a 100644
              openKeyboard:draft=>{const opened=host.openAddressKeyboard(draft);if(opened)keyboardPending="address";return opened;},
              openTextKeyboard:draft=>{const opened=host.openTextKeyboard(draft);if(opened)keyboardPending="text";return opened;},
              keyboardConfirm:()=>host.keyboardConfirmButton,commitText,updateText,enterText,cancelText:()=>{textTarget=null;},
-@@ -600,22 +964,32 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
-             forward:()=>action(()=>{if(active.nav.canGoForward){active.beforeLoad=documentID(active.nav.document);active.reported=false;active.nav.goForward();}}),
+@@ -596,26 +1064,39 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+             },
+             newTab:()=>tabAction(()=>newTab()),selectTab:id=>tabAction(()=>selectTab(id)),closeTab:id=>tabAction(()=>closeTab(id)),
+             relativeTab:delta=>tabAction(()=>selectTab(tabs[(tabs.indexOf(active)+delta+tabs.length)%tabs.length].id)),
+-            back:()=>action(()=>{if(active.nav.canGoBack){active.beforeLoad=documentID(active.nav.document);active.reported=false;active.nav.goBack(false,true);}}),
+-            forward:()=>action(()=>{if(active.nav.canGoForward){active.beforeLoad=documentID(active.nav.document);active.reported=false;active.nav.goForward();}}),
++            back:()=>action(()=>{if(active.nav.canGoBack){active.beforeLoad=documentID(active.nav.document);active.reported=false;active.nav.goBack(false,true);}
++              else if(trailBack(active))trailGo(active,-1);}),
++            // Kept entries ahead exist only while Gecko is on its first entry; they come first.
++            forward:()=>action(()=>{if(trailForward(active))trailGo(active,1);
++              else if(active.nav.canGoForward){active.beforeLoad=documentID(active.nav.document);active.reported=false;active.nav.goForward();}}),
              reload:()=>action(()=>{if(active.model.busy)active.nav.stop(Ci.nsIWebNavigation.STOP_ALL);else{active.beforeLoad=documentID(active.nav.document);active.reported=false;active.model.begin(active.model.location);active.nav.reload(Ci.nsIWebNavigation.LOAD_FLAGS_NONE);}}),
              exit:()=>{host.requestExit();alive=false;}});
 +          // PS4Search: returning null refuses a pop-up (window.open returns null).
@@ -4489,10 +4650,20 @@ index 3b4d1d8..7d4e39a 100644
          if(!active.nav)return;
          if(host.cursorX!==lastX||host.cursorY!==lastY)ui.pointerMoved();lastX=host.cursorX;lastY=host.cursorY;
          const releasedCross=(lastButtons&1)&&!(host.buttons&1)&&!(lastButtons&8190);lastButtons=host.buttons;
-@@ -669,28 +1043,38 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+@@ -648,7 +1129,7 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
+         }catch(error){if(scrollFailures++<8)host.log('Browser wheel: dispatch skipped; will retry: '+String(error).slice(0,180));}
+         tickPhase(timing,'tab-state');
+         for(const tab of tabs){
+-          if(!tab.nav)continue;const document=tab.nav.document;tab.model.history(tab.nav.canGoBack,tab.nav.canGoForward);
++          if(!tab.nav)continue;const document=tab.nav.document;tab.model.history(tab.nav.canGoBack||trailBack(tab),tab.nav.canGoForward||trailForward(tab));
+           // Like Firefox, an untitled or still-loading page shows its host.
+           tab.model.title=document?.documentURI===OrbisFoxShellModel.HOME?"Home":document?.title?.trim().slice(0,160)||siteName(tab.model.busy?tab.model.requested:tab.model.location)||"Untitled";
+           // Lock state changes with loads; recheck it then (and the active tab once
+@@ -669,28 +1150,42 @@ function runOrbisFoxBrowserShell(Cc,Ci,host,io,tm,ssm,profile) {
          const snapshot=network?.snapshot();if(!https&&snapshot?.storage.ok&&snapshot.dns.ok)https=startTrustedHTTPSProbes(Cc,Ci,io,ssm,host,snapshot);
          if(!webWasReady&&gates().web){webWasReady=true;webBecameReady();}
          if(webWasReady&&ticks%30===0)saveSession();
++        if(ticks%1800===0)storeBlockedTotal();
 +        if(recorderStarted&&(Date.now()-lastRecord>=PS4SearchMemory.RECORD_INTERVAL_MS||recordedUrl()!==lastRecordedUrl))recordSession(false);
 +        if(updater?.due(gates().web))updater.check().catch(()=>{});
          // Static probe transcripts do not need serialization every UI frame.
@@ -4503,7 +4674,7 @@ index 3b4d1d8..7d4e39a 100644
          const diagnostic=diagnosticText;
          tickPhase(timing,'render');
 -        ui.renderTabs(tabs.map(tab=>({id:tab.id,...tab.model.snapshot(),favicon:icons.request(tab.model.location,tab.nav?.document)})),active.id);ui.update(active.model.snapshot(),diagnostic,{...gates(),bookmarksAvailable:!!bookmarks});
-+        ui.renderTabs(tabs.map(tab=>({id:tab.id,...tab.model.snapshot(),suspended:!tab.element,favicon:icons.request(tab.model.location,tab.nav?.document)})),active.id);ui.update(active.model.snapshot(),diagnostic,{...gates(),bookmarksAvailable:!!bookmarks,progress:active.model.busy?active.loadProgress||0:null,blocked:active.blocked||0});
++        ui.renderTabs(tabs.map(tab=>({id:tab.id,...tab.model.snapshot(),suspended:!tab.element,private:tab.private===true,favicon:icons.request(tab.model.location,tab.nav?.document)})),active.id);ui.update({...active.model.snapshot(),private:active.private===true},diagnostic,{...gates(),bookmarksAvailable:!!bookmarks,progress:active.model.busy?active.loadProgress||0:null,blocked:active.blocked||0});
 +        if(updater&&updater.revision!==lastUpdateRevision){lastUpdateRevision=updater.revision;ui.updateChanged?.(updater.status());}
          if(active.model.security!==lastSecurity){lastSecurity=active.model.security;lastNativeScene="";}
          if(host.setNativeChromeState&&ui.nativeChromeScene&&(ticks%30===0||!lastNativeScene)){
@@ -4527,12 +4698,15 @@ index 3b4d1d8..7d4e39a 100644
 +    if(linkWatcher)try{chrome?.docShell.domWindow.removeEventListener('chromelinkclick',linkWatcher,true);}catch(_){}
      const cleanup=(name,callback)=>{try{callback();}catch(error){host.log("ERROR: shell cleanup "+name+": "+error);}};
      if(webWasReady)cleanup("session",()=>saveSession(true));
++    cleanup("blocker total",()=>{if(storeBlockedTotal()&&settingsAvailable)savePreferences(browserPrefs());});
++    // The marker stays set: private pages may still be open now, so the next start deletes once more.
++    if(privateUsed)cleanup("private tabs",()=>clearPrivateData("PS4Search closed",true));
 +    if(recorderStarted)cleanup("crash recorder",()=>recordSession(!shellFailed));
      cleanup("favicon channels",()=>icons.close());
      cleanup("native chrome",()=>host.setNativeChromeState?.(''));
      cleanup("timer",()=>timer.cancel());cleanup("native keyboard",()=>host.cancelAddressKeyboard());textTarget=null;keyboardPending=null;
 diff --git a/gecko/orbisfox/fixtures/browser-shell-model.js b/gecko/orbisfox/fixtures/browser-shell-model.js
-index 6320f0c..1ed823a 100644
+index 6320f0c..f9bd4ec 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-model.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-model.js
 @@ -7,6 +7,7 @@ var OrbisFoxShellModel = (() => {
@@ -4543,7 +4717,7 @@ index 6320f0c..1ed823a 100644
    function resolveAddress(text, gates = {}) {
      if (typeof text !== "string" || text.length > 2048 || /[\x00-\x1f\x7f]/.test(text))
        throw new Error("Invalid address");
-@@ -70,14 +71,25 @@ var OrbisFoxShellModel = (() => {
+@@ -70,14 +71,33 @@ var OrbisFoxShellModel = (() => {
      if(/^[a-z][a-z0-9+.-]*:\/\//i.test(value)||/^(?:javascript|data|about|chrome|resource|file|view-source|blob|jar|moz-extension|mailto):/i.test(value))return value;
      return homeAddress(value,engine);
    }
@@ -4552,14 +4726,20 @@ index 6320f0c..1ed823a 100644
 +  // Website compatibility modes. "default" keeps Gecko's own user agent.
 +  const USER_AGENTS=Object.freeze({default:"",desktop:"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{v}) Gecko/20100101 Firefox/{v}",
 +    mobile:"Mozilla/5.0 (Android 14; Mobile; rv:{v}) Gecko/{v} Firefox/{v}"});
++  // PS4Search 0.4.0 personalization: PS4Search's own colours (theme and accent)
++  // and what the Home screen shows. Colours are #rrggbb; the native toolbar
++  // layer draws its hover marks in the accent colour.
++  const THEMES=Object.freeze({navy:"Deep blue",black:"Black",graphite:"Graphite",light:"Light"});
++  const ACCENTS=Object.freeze({blue:"#4fa3ff",orange:"#ff963c",red:"#ff5d6c",green:"#4fd08a",purple:"#a78bfa",pink:"#ff7ac3",gold:"#ffcc4d",teal:"#2dd4bf"});
++  const HOME_BACKGROUNDS=Object.freeze({glow:"Glow",horizon:"Horizon",dots:"Dots",plain:"Plain"});
    class Settings {
      constructor(serialized="{}",persist=null){
 -      this.persist=persist;this.value={searchEngine:"google",cursorSpeed:1,defaultZoom:100,colorScheme:"system",homePage:"",restoreSession:false,globalPrivacyControl:false,reducedMotion:false};
-+      this.persist=persist;this.value={searchEngine:"google",cursorSpeed:1,defaultZoom:100,colorScheme:"system",homePage:"",restoreSession:false,globalPrivacyControl:false,reducedMotion:false,liveTabs:2,userAgent:"default",autoUpdate:"download",contentBlocking:true,keyboard:"system",memoryProfile:2};
++      this.persist=persist;this.value={searchEngine:"google",cursorSpeed:1,defaultZoom:100,colorScheme:"system",homePage:"",restoreSession:false,globalPrivacyControl:false,reducedMotion:false,liveTabs:2,userAgent:"default",autoUpdate:"download",contentBlocking:true,keyboard:"system",memoryProfile:2,theme:"navy",accent:"blue",homeBackground:"glow",homeClock:true,homeRecent:true,tabPreviews:true};
        try{if(typeof serialized!=="string"||serialized.length>4096)throw Error();const parsed=JSON.parse(serialized);this.validate(parsed);this.value={searchEngine:parsed.searchEngine,cursorSpeed:parsed.cursorSpeed,defaultZoom:parsed.defaultZoom??100,colorScheme:parsed.colorScheme??"system",
 -        homePage:parsed.homePage??"",restoreSession:parsed.restoreSession??false,globalPrivacyControl:parsed.globalPrivacyControl??false,reducedMotion:parsed.reducedMotion??false};}catch(_error){}
 +        homePage:parsed.homePage??"",restoreSession:parsed.restoreSession??false,globalPrivacyControl:parsed.globalPrivacyControl??false,reducedMotion:parsed.reducedMotion??false,
-+        liveTabs:parsed.memoryProfile===2?(parsed.liveTabs??2):Math.min(parsed.liveTabs??2,2),userAgent:parsed.userAgent??"default",autoUpdate:parsed.autoUpdate??"download",contentBlocking:parsed.contentBlocking??true,keyboard:parsed.keyboard??"system",memoryProfile:2};}catch(_error){}
++        liveTabs:parsed.memoryProfile===2?(parsed.liveTabs??2):Math.min(parsed.liveTabs??2,2),userAgent:parsed.userAgent??"default",autoUpdate:parsed.autoUpdate??"download",contentBlocking:parsed.contentBlocking??true,keyboard:parsed.keyboard??"system",memoryProfile:2,theme:parsed.theme??"navy",accent:parsed.accent??"blue",homeBackground:parsed.homeBackground??"glow",homeClock:parsed.homeClock??true,homeRecent:parsed.homeRecent??true,tabPreviews:parsed.tabPreviews??true};}catch(_error){}
 +      // PS4Search 0.3.7 (memoryProfile 2): two loaded tabs by default; settings saved before it move from three to two once.
      }
      validate(value){if(!value || typeof value.searchEngine!=="string" || !Object.hasOwn(SEARCH_ENGINES,value.searchEngine)||!Number.isFinite(value.cursorSpeed)||value.cursorSpeed<0.25||value.cursorSpeed>3||(value.defaultZoom!==undefined&&(!Number.isInteger(value.defaultZoom)||value.defaultZoom<50||value.defaultZoom>200||value.defaultZoom%10))||(value.colorScheme!==undefined&&!["system","light","dark"].includes(value.colorScheme))||
@@ -4568,11 +4748,13 @@ index 6320f0c..1ed823a 100644
 +      // PS4Search: live (loaded) tabs 1-3 keep the three-content-context invariant.
 +      (value.liveTabs!==undefined&&(!Number.isInteger(value.liveTabs)||value.liveTabs<1||value.liveTabs>MAX_LIVE_TABS))||(value.userAgent!==undefined&&!Object.hasOwn(USER_AGENTS,value.userAgent))||
 +      (value.autoUpdate!==undefined&&!["download","notify","off"].includes(value.autoUpdate))||(value.contentBlocking!==undefined&&typeof value.contentBlocking!=="boolean")||
-+      (value.keyboard!==undefined&&!["system","builtin"].includes(value.keyboard))||(value.memoryProfile!==undefined&&value.memoryProfile!==2))throw Error("Invalid browser settings");
++      (value.keyboard!==undefined&&!["system","builtin"].includes(value.keyboard))||(value.memoryProfile!==undefined&&value.memoryProfile!==2)||
++      (value.theme!==undefined&&!Object.hasOwn(THEMES,value.theme))||(value.accent!==undefined&&!Object.hasOwn(ACCENTS,value.accent))||(value.homeBackground!==undefined&&!Object.hasOwn(HOME_BACKGROUNDS,value.homeBackground))||
++      (value.homeClock!==undefined&&typeof value.homeClock!=="boolean")||(value.homeRecent!==undefined&&typeof value.homeRecent!=="boolean")||(value.tabPreviews!==undefined&&typeof value.tabPreviews!=="boolean"))throw Error("Invalid browser settings");
        if(value.homePage!==undefined&&value.homePage!==""&&(typeof value.homePage!=="string"||value.homePage.length>1024||!/^https?:\/\//i.test(value.homePage)||resolveAddress(value.homePage,{web:true})!==value.homePage))throw Error("Invalid home page");}
      snapshot(){return {...this.value};}
      // Only known keys are stored, and a saved record must stay loadable.
-@@ -144,10 +156,34 @@ var OrbisFoxShellModel = (() => {
+@@ -144,10 +164,34 @@ var OrbisFoxShellModel = (() => {
      clear(){if(this.items.length){this.items=[];++this.revision;}}
      snapshot(){return this.items.map(item=>({...item}));}
    }
@@ -4610,7 +4792,7 @@ index 6320f0c..1ed823a 100644
      return urls;
    }
    // Necko status codes from nsError.h, shown as Firefox-style messages.
-@@ -220,6 +256,8 @@ var OrbisFoxShellModel = (() => {
+@@ -220,6 +264,8 @@ var OrbisFoxShellModel = (() => {
            this.nextRepeat = now + 100;
          }
        }
@@ -4619,20 +4801,20 @@ index 6320f0c..1ed823a 100644
        if(editing && (buttons & Buttons.address)){
          if(pressed & Buttons.address)this.nextDelete=now+400;
          else if(now>=this.nextDelete){actions.push('address');this.nextDelete=now+100;}
-@@ -227,6 +265,6 @@ var OrbisFoxShellModel = (() => {
+@@ -227,6 +273,6 @@ var OrbisFoxShellModel = (() => {
        this.direction = direction; return actions;
      }
    }
 -  return Object.freeze({HOME, LAN, HTTPS, GOOGLE, MAX_TABS:3, MAX_BOOKMARKS, MAX_HISTORY, MAX_CLOSED_TABS, Bookmarks, History, ClosedTabs, Settings, SEARCH_ENGINES, SEARCH_KEYWORDS, Buttons, State, Controller,
 -    resolveAddress, homeAddress, navigationText, sessionURLs, loadError});
-+  return Object.freeze({HOME, LAN, HTTPS, GOOGLE, MAX_TABS, MAX_LIVE_TABS, USER_AGENTS, MAX_BOOKMARKS, MAX_HISTORY, MAX_CLOSED_TABS, Bookmarks, History, ClosedTabs, Settings, SEARCH_ENGINES, SEARCH_KEYWORDS, Buttons, TypingButtons, State, Controller,
++  return Object.freeze({HOME, LAN, HTTPS, GOOGLE, MAX_TABS, MAX_LIVE_TABS, USER_AGENTS, THEMES, ACCENTS, HOME_BACKGROUNDS, MAX_BOOKMARKS, MAX_HISTORY, MAX_CLOSED_TABS, Bookmarks, History, ClosedTabs, Settings, SEARCH_ENGINES, SEARCH_KEYWORDS, Buttons, TypingButtons, State, Controller,
 +    resolveAddress, homeAddress, navigationText, sessionURLs, loadError, suggestions});
  })();
 diff --git a/gecko/orbisfox/fixtures/browser-shell-ui.js b/gecko/orbisfox/fixtures/browser-shell-ui.js
-index 459869a..bca0e31 100644
+index 459869a..053fa9f 100644
 --- a/gecko/orbisfox/fixtures/browser-shell-ui.js
 +++ b/gecko/orbisfox/fixtures/browser-shell-ui.js
-@@ -20,7 +20,12 @@ function initializeOrbisFoxShell() {
+@@ -20,7 +20,14 @@ function initializeOrbisFoxShell() {
    let lastIconRevision=-1;
    const contents=new Map([["content",$("content")]]), labels=new Map();
    let actions=null,focused=null,pointer=true,latest=null,nativeEditing=false;
@@ -4642,10 +4824,12 @@ index 459869a..bca0e31 100644
 +  let systemRequest=null;
    let editing="address",fullscreen=false,homeVisible=true,bookmarkSignature=null,historySignature=null,lastStatusMessage='',statusUntil=0;
 +  let stripIds=["content"],tabGridSignature=null,updateInfo=null;
++  // PS4Search 0.4.0 personalization: theme and accent on <html>, Home options, clock and blocker total.
++  let appearance=null,accentHex='ffac64',thumbCanvas=null,clockMinute=-1,homeStats=null,homeOptions={clock:true,recent:true};
    let bookmarkItems=[],historyItems=[],libraryMode="bookmarks",libraryLimit=64,librarySignature=null,webReady=false,fullscreenNoticeUntil=0,clearConfirmUntil=0,clearPendingSince=0;
    // Local date/time like Firefox's Library; ISO fallback if Intl is absent.
    // The console runtime may not know its time zone; label UTC explicitly then.
-@@ -40,6 +45,17 @@ function initializeOrbisFoxShell() {
+@@ -40,6 +47,17 @@ function initializeOrbisFoxShell() {
      $("browser-header").hidden=enabled;$("browser-footer").hidden=enabled;
      $("fullscreen-button").textContent=enabled?"Exit fullscreen":"Fullscreen · Options to exit";
    };
@@ -4663,7 +4847,16 @@ index 459869a..bca0e31 100644
    const empty=list=>{while(list.children.length)list.children[0].remove();};
    const siteButton=(item,id,activate=()=>{if(actions?.navigate(item.url))page();})=>{
      const button=document.createElement("button");button.appendChild(icon(item.url));const title=document.createElement('span');title.textContent=item.title||item.url;button.appendChild(title);button.title=item.url;button.dataset.control=id;button.disabled=!webReady;
-@@ -63,14 +79,96 @@ function initializeOrbisFoxShell() {
+@@ -48,7 +66,7 @@ function initializeOrbisFoxShell() {
+   const renderBookmarks=()=>{
+     const revision=actions?.bookmarkRevision?.(),entries=revision===undefined?actions?.bookmarks?.()||[]:null;
+     const signature=revision===undefined?JSON.stringify(entries):revision;if(signature===bookmarkSignature)return;bookmarkSignature=signature;
+-    bookmarkItems=entries||actions?.bookmarks?.()||[];const list=$("bookmark-list");empty(list);
++    bookmarkItems=entries||actions?.bookmarks?.()||[];const list=$("bookmark-list");empty(list);if($("bookmarks-hint"))$("bookmarks-hint").hidden=bookmarkItems.length>0;
+     for(const [index,item] of bookmarkItems.slice(0,12).entries()){
+       const row=document.createElement("div");row.className="bookmark-row";row.appendChild(siteButton(item,"bookmark-"+index));list.appendChild(row);
+     }
+@@ -63,14 +81,102 @@ function initializeOrbisFoxShell() {
        const row=document.createElement("div");row.className="bookmark-row";row.appendChild(siteButton(item,"recent-"+index));list.appendChild(row);
      }
    };
@@ -4672,7 +4865,7 @@ index 459869a..bca0e31 100644
 +    const list=actions?.tabList?.()||[],live=actions?.liveTabs?.();
 +    // Favicons change the signature through their revision, not their (large)
 +    // data URLs: this runs every tick while the grid is open.
-+    const signature=JSON.stringify(list.map(t=>[t.id,t.title,t.location,t.live,t.active,t.playing]))+JSON.stringify(live)+"|"+(actions?.faviconRevision?.()??0);
++    const signature=JSON.stringify(list.map(t=>[t.id,t.title,t.location,t.live,t.active,t.playing,t.private]))+JSON.stringify(live)+"|"+(actions?.faviconRevision?.()??0)+"|"+(actions?.thumbnailRevision?.()??0);
 +    if(signature===tabGridSignature)return;tabGridSignature=signature;
 +    text($("tab-grid-status"),list.length+" of "+OrbisFoxShellModel.MAX_TABS+" tabs open · "+(live?live.live:0)+" loaded (limit "+(live?live.limit:3)+")"+(live?.pressured?" · low memory, extra tabs suspended":""));
 +    keepFocus("tab-grid-panel",()=>{const grid=$("tab-grid");empty(grid);
@@ -4680,17 +4873,23 @@ index 459869a..bca0e31 100644
 +        const card=document.createElement("div");card.className="tab-card";card.dataset.active=String(tab.active);card.dataset.live=String(tab.live);
 +        const open=document.createElement("button");open.className="tab-card-open";open.dataset.control="grid-tab-"+index;
 +        const title=document.createElement("span");title.className="tab-card-title";title.textContent=tab.title||"Untitled";
-+        const state=document.createElement("span");state.className="tab-card-state";state.textContent=tab.active?"Current":tab.playing?"Playing":tab.live?"Loaded":"Suspended";
++        const state=document.createElement("span");state.className="tab-card-state";state.textContent=(tab.private?"Private · ":"")+(tab.active?"Current":tab.playing?"Playing":tab.live?"Loaded":"Suspended");
 +        let host="";try{host=tab.location===OrbisFoxShellModel.HOME?"PS4Search Home":new URL(tab.location).host;}catch(_error){host=tab.location;}
 +        const where=document.createElement("span");where.className="tab-card-host";where.textContent=host;
-+        open.appendChild(icon(tab.location));open.appendChild(title);open.appendChild(where);open.appendChild(state);
++        // Preview of the page (taken when the tab was last left), else a plain tile.
++        let preview;
++        if(tab.thumbnail){preview=document.createElement("img");preview.className="tab-thumb";preview.alt="";preview.setAttribute("aria-hidden","true");preview.setAttribute("src",tab.thumbnail);}
++        else{preview=document.createElement("span");preview.className="tab-thumb-empty";preview.textContent=host;}
++        const head=document.createElement("span");head.className="tab-card-head";head.appendChild(icon(tab.location));head.appendChild(title);
++        open.appendChild(preview);open.appendChild(head);open.appendChild(where);open.appendChild(state);open.title=(tab.title||"Untitled")+" — "+host;
 +        open.addEventListener("click",()=>{if(!nativeEditing&&actions.selectTab(tab.id))page();});
-+        const close=rowButton("Close","grid-close-"+index,()=>{if(!nativeEditing){actions.closeTab(tab.id);tabGridSignature=null;renderTabGrid();}},list.length<=1);
++        const close=rowButton("×","grid-close-"+index,()=>{if(!nativeEditing){actions.closeTab(tab.id);tabGridSignature=null;renderTabGrid();}},list.length<=1);
++        close.setAttribute("aria-label","Close "+(tab.title||"tab"));close.title="Close tab · Triangle";
 +        card.appendChild(open);card.appendChild(close);grid.appendChild(card);
 +      }});
 +    $("tab-grid-new").disabled=list.length>=OrbisFoxShellModel.MAX_TABS;
 +  };
-+  const showTabGrid=()=>{if(fullscreen)setFullscreen(false);closePanels();tabGridSignature=null;$("tab-grid-panel").hidden=false;renderTabGrid();
++  const showTabGrid=()=>{if(fullscreen)setFullscreen(false);closePanels();try{actions?.captureActiveThumbnail?.();}catch(_error){}tabGridSignature=null;$("tab-grid-panel").hidden=false;renderTabGrid();
 +    const current=[...$("tab-grid").querySelectorAll(".tab-card")].findIndex(card=>card.dataset.active==="true");
 +    focus($("tab-grid").querySelectorAll(".tab-card-open")[current]||visibleControls()[0]);};
    const rowButton=(label,control,handler,disabled=false)=>{const button=document.createElement("button");button.className="library-action";button.textContent=label;button.dataset.control=control;button.disabled=disabled;button.addEventListener("click",handler);return button;};
@@ -4761,7 +4960,7 @@ index 459869a..bca0e31 100644
      const isHistory=libraryMode==="history",isClosed=libraryMode==="closed-tabs";
      const items=isClosed?actions?.closedTabs?.()||[]:isHistory?historyItems:bookmarkItems;
      text($("library-title"),isClosed?"Recently closed tabs":isHistory?"Browsing history":"Bookmarks");
-@@ -107,15 +205,41 @@ function initializeOrbisFoxShell() {
+@@ -107,15 +213,48 @@ function initializeOrbisFoxShell() {
      const controls=kind==='controls';$('settings-general').hidden=controls;$('settings-controls').hidden=!controls;
      attribute($('settings-general-tab'),'aria-selected',String(!controls));attribute($('settings-controls-tab'),'aria-selected',String(controls));
    };
@@ -4800,15 +4999,56 @@ index 459869a..bca0e31 100644
      toggle("reduced-motion",settings.reducedMotion===true,"Reduced motion");
 +    toggle("content-blocking",settings.contentBlocking!==false,"Block ads and trackers");
 +    text($("live-tabs"),"Tabs kept loaded: "+(settings.liveTabs||2)+" of "+OrbisFoxShellModel.MAX_LIVE_TABS);
++    for(const theme of Object.keys(OrbisFoxShellModel.THEMES))attribute($("theme-"+theme),"aria-pressed",String((settings.theme||"navy")===theme));
++    for(const accent of Object.keys(OrbisFoxShellModel.ACCENTS))attribute($("accent-"+accent),"aria-pressed",String((settings.accent||"blue")===accent));
++    for(const background of Object.keys(OrbisFoxShellModel.HOME_BACKGROUNDS))attribute($("home-bg-"+background),"aria-pressed",String((settings.homeBackground||"glow")===background));
++    toggle("tab-previews-toggle",settings.tabPreviews!==false,"Page previews in All tabs");
++    if(actions?.thumbnailState?.()==="failed")text($("tab-previews-toggle"),"Page previews in All tabs: Unavailable on this console");
++    toggle("home-clock-toggle",settings.homeClock!==false,"Clock on Home");toggle("home-recent-toggle",settings.homeRecent!==false,"Recently visited on Home");
++    text($("blocker-status"),blockerText(actions?.blockerStatus?.()));applyAppearance(settings);
 +    for(const mode of ['default','desktop','mobile'])attribute($('ua-'+mode),'aria-pressed',String((settings.userAgent||'default')===mode));
      const confirming=Date.now()<clearConfirmUntil;attribute($("clear-site-data"),"data-confirm",String(confirming));
      text($("clear-site-data"),confirming?"Press again to clear all cookies and site data":"Clear cookies and site data…");
      for(const scheme of ['system','light','dark'])attribute($('color-'+scheme),'aria-pressed',String((settings.colorScheme||'system')===scheme));
-@@ -124,54 +248,108 @@ function initializeOrbisFoxShell() {
+@@ -124,54 +263,143 @@ function initializeOrbisFoxShell() {
      rangeVisual('cursor-speed',settings.cursorSpeed*100);rangeVisual('default-zoom',settings.defaultZoom||100);
      attribute($('diagnostics-toggle'),'aria-checked',String(settings.diagnostics===true));
      text($('diagnostics-toggle'),'Save diagnostic logs: '+(settings.diagnostics===true?'On':'Off'));
 +    renderUpdates(settings);
++  };
++  // Thousands separators without Intl (not every console build has its data).
++  const count=value=>String(Math.max(0,Math.floor(value||0))).replace(/\B(?=(\d{3})+$)/g,",");
++  // Settings › Privacy: what the blocker is working with, so it can be checked on the console.
++  const blockerText=status=>{
++    if(!status)return "";if(!status.available)return "The ad and tracker blocker is not available in this build.";
++    const sites=status.bundled+status.downloaded;let list="Block list: "+count(sites)+" advertising, tracking and malware sites";
++    if(status.downloaded){const days=status.updated?Math.floor((Date.now()-status.updated)/86400000):-1;
++      list+=" ("+count(status.bundled)+" built in, "+count(status.downloaded)+" from the public list"+(days<0?"":days<1?", updated today":days===1?", updated yesterday":", updated "+days+" days ago")+").";}
++    else list+=status.loading?" (the public list is loading…).":" built in. The public list (about 80,000 more) downloads once web browsing is ready.";
++    return (status.enabled?"":"Blocking is off. ")+list+" Blocked since PS4Search started: "+count(status.session)+". In total: "+count(status.total)+".";
++  };
++  // Theme and accent are attributes on <html>; the stylesheet does the rest.
++  const applyAppearance=settings=>{
++    const theme=Object.hasOwn(OrbisFoxShellModel.THEMES,settings.theme)?settings.theme:"navy",accent=Object.hasOwn(OrbisFoxShellModel.ACCENTS,settings.accent)?settings.accent:"blue";
++    const background=Object.hasOwn(OrbisFoxShellModel.HOME_BACKGROUNDS,settings.homeBackground)?settings.homeBackground:"glow";
++    const signature=theme+"|"+accent+"|"+background+"|"+(settings.homeClock!==false)+"|"+(settings.homeRecent!==false);if(signature===appearance)return;appearance=signature;
++    const rootElement=document.documentElement||document.body;attribute(rootElement,"data-theme",theme);attribute(rootElement,"data-accent",accent);
++    attribute($("home-screen"),"data-background",background);accentHex=OrbisFoxShellModel.ACCENTS[accent].slice(1);
++    homeOptions={clock:settings.homeClock!==false,recent:settings.homeRecent!==false};clockMinute=-1;
++    property($("home-recent"),"hidden",!homeOptions.recent);
++  };
++  // Home: clock (once a minute) and the blocker's running total.
++  const renderHome=state=>{
++    property($("home-private"),"hidden",state.private!==true);
++    const minute=homeOptions.clock?Math.floor(Date.now()/60000):-2;
++    if(minute!==clockMinute){clockMinute=minute;property($("home-clock"),"hidden",!homeOptions.clock);
++      if(homeOptions.clock){const now=new Date();let label="";
++        try{const utc=/^(?:Etc\/)?(?:UTC|GMT)$/.test(Intl.DateTimeFormat().resolvedOptions().timeZone||"UTC");
++          label=now.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"})+" · "+now.toLocaleDateString(undefined,{weekday:"short",day:"numeric",month:"short"})+(utc?" (UTC)":"");}
++        catch(_error){label=now.toISOString().slice(11,16)+" UTC";}
++        text($("home-clock"),label);}
++      const status=actions?.blockerStatus?.(),total=status?.available&&status.enabled?status.total:0;
++      if(total!==homeStats){homeStats=total;property($("home-stats"),"hidden",!(total>0));text($("home-stats"),total>0?count(total)+" ad and tracker request"+(total===1?"":"s")+" blocked so far":"");}}
    };
    const saveSettings=changes=>{let saved=false;keepFocus("settings-panel",()=>{saved=actions?.saveSettings?.(changes)===true;renderSettings();});$("settings-status").textContent=saved?"Saved to your profile.":"Unable to save settings.";};
 -  const panels=["menu-panel","diagnostic-panel","settings-panel","library-panel","site-panel"];
@@ -4827,6 +5067,7 @@ index 459869a..bca0e31 100644
 -      location===OrbisFoxShellModel.HOME?"This is a built-in OrbisFox page.":"Connection details unavailable.");
 +      location===OrbisFoxShellModel.HOME?"This is a built-in PS4Search page.":"Connection details unavailable.");
      text($("site-issuer"),security==="secure"&&latest.issuer?"Verified by: "+latest.issuer:"");
++    if($("site-private"))property($("site-private"),'hidden',latest.private!==true);
 +    // PS4Search ad/tracker blocking for this page and the per-site switch.
 +    const blocking=/^https?:\/\//i.test(location)?actions?.blocking?.():null,shown=!!blocking?.available&&!!blocking.site;
 +    property($("site-blocking"),'hidden',!shown);property($("site-blocking-toggle"),'hidden',!shown||!blocking.enabled);
@@ -4930,7 +5171,7 @@ index 459869a..bca0e31 100644
      nativeEditing=false;actions?.keyboardActive?.(false);
    };
    const applyDraft=()=>{
-@@ -183,6 +361,7 @@ function initializeOrbisFoxShell() {
+@@ -183,6 +411,7 @@ function initializeOrbisFoxShell() {
      }else if(editing==='address')$('address').value=draft.value;
      else if(editing==='search')$('home-search').value=draft.value;
      else $('find-text').value=draft.value;
@@ -4938,7 +5179,7 @@ index 459869a..bca0e31 100644
      draft.focus();
    };
    // shortcut: code-point movement, not full grapheme/IME composition; extend with multilingual input.
-@@ -197,7 +376,7 @@ function initializeOrbisFoxShell() {
+@@ -197,7 +426,7 @@ function initializeOrbisFoxShell() {
        closeKeyboard();actions?.enterText?.();actions?.cancelText();page();return;
      }
      if(label==='Done'){if(editing==='text'){closeKeyboard();actions?.cancelText();page();}else go(draft.value);return;}
@@ -4947,7 +5188,7 @@ index 459869a..bca0e31 100644
      if(label==='Symbols'||label==='ABC'){symbols=!symbols;renderKeyboard();return;}
      let start=draft.selectionStart,end=draft.selectionEnd,value=draft.value;
      if(label==='←'||label==='→'){
-@@ -209,17 +388,29 @@ function initializeOrbisFoxShell() {
+@@ -209,17 +438,29 @@ function initializeOrbisFoxShell() {
      const insert=label==='Space'?' ':label==='Delete'||label==='Clear'?'':label==='New line'?'\n':label;
      const length=value.length-(end-start)+insert.length;
      if(length>keyboard.limit&&length>=value.length)return;
@@ -4982,7 +5223,7 @@ index 459869a..bca0e31 100644
      draft.setSelectionRange(options.start??0,options.end??value.length);
    };
    for(const id of ['keyboard-draft','keyboard-password'])$(id).addEventListener('input',()=>applyDraft());
-@@ -227,7 +418,7 @@ function initializeOrbisFoxShell() {
+@@ -227,7 +468,7 @@ function initializeOrbisFoxShell() {
      if(!keyboard)return;
      if(event.key==='Escape'){event.preventDefault();cancel();}
      else if(event.key==='Enter'){event.preventDefault();const key=keyRows.flat().find(button=>button===document.activeElement);
@@ -4991,7 +5232,7 @@ index 459869a..bca0e31 100644
      else if(event.key==='Tab'){event.preventDefault();const controls=[draft,...keyRows.flat()],index=controls.indexOf(document.activeElement);
        controls[(index+(event.shiftKey?-1:1)+controls.length)%controls.length].focus();}
    },true);
-@@ -245,13 +436,19 @@ function initializeOrbisFoxShell() {
+@@ -245,13 +486,19 @@ function initializeOrbisFoxShell() {
      if(!actions||nativeEditing)return;
      if(name==="fullscreen"){closePanels();setFullscreen(!fullscreen);page();}
      else if(name==="bookmark"){actions.toggleBookmark?.();renderBookmarks();}
@@ -5012,10 +5253,17 @@ index 459869a..bca0e31 100644
      else if(name==="clear-site-data"){
        // Irreversible: require a second press within five seconds.
        if(Date.now()>=clearConfirmUntil){clearConfirmUntil=Date.now()+5000;renderSettings();text($("settings-status"),"This signs you out of websites. Press again to confirm.");return;}
-@@ -289,6 +486,13 @@ function initializeOrbisFoxShell() {
+@@ -289,6 +536,20 @@ function initializeOrbisFoxShell() {
      else if(name==="diagnostics"){closePanels();$("diagnostic-panel").hidden=false;focus(visibleControls()[0]);}
      else if(name==="exit")actions.exit();
      else if(name==="new-tab"){if(actions.newTab())page();}
++    else if(name==="new-private-tab"){if(actions.newPrivateTab?.())page();else{closePanels();}}
++    else if(name.startsWith("theme-"))saveSettings({theme:name.slice(6)});
++    else if(name.startsWith("accent-"))saveSettings({accent:name.slice(7)});
++    else if(name.startsWith("home-bg-"))saveSettings({homeBackground:name.slice(8)});
++    else if(name==="home-clock-toggle")saveSettings({homeClock:actions.settings().homeClock===false});
++    else if(name==="tab-previews-toggle"){saveSettings({tabPreviews:actions.settings().tabPreviews===false});tabGridSignature=null;}
++    else if(name==="home-recent-toggle")saveSettings({homeRecent:actions.settings().homeRecent===false});
 +    else if(name==="tab-grid")showTabGrid();
 +    else if(name==="updates"){command('settings');renderSettings();focus($('update-check').disabled?$('update-download'):$('update-check'));}
 +    else if(name==="update-check"){const started=actions.checkUpdates?.()===true;renderSettings();if(!started)text($('settings-status'),'Updates can be checked once web browsing is ready.');}
@@ -5026,7 +5274,7 @@ index 459869a..bca0e31 100644
      else if(name==="close-tab"){actions.closeTab();page();}
      else if(name==="home"&&actions.navigate("home"))page();
    };
-@@ -319,13 +523,13 @@ function initializeOrbisFoxShell() {
+@@ -319,15 +580,17 @@ function initializeOrbisFoxShell() {
      bind(callbacks){if(actions)throw new Error("Shell already bound");actions=callbacks;},
      setContentFullscreen(enabled,origin=''){
        if(enabled){closePanels();setFullscreen(true);page();fullscreenNoticeUntil=Date.now()+5000;
@@ -5035,15 +5283,32 @@ index 459869a..bca0e31 100644
        }else setFullscreen(false);
      },
      contentElement(){return contents.get(selected);},
-     createContent(id,openWindowInfo=null){
+-    createContent(id,openWindowInfo=null){
++    createContent(id,openWindowInfo=null,options={}){
        if(contents.has(id))throw new Error("Duplicate content tab ID");
 -      if(contents.size>=OrbisFoxShellModel.MAX_TABS)throw new Error("Three real-tab limit reached; close a tab first");
 +      if(contents.size>=OrbisFoxShellModel.MAX_LIVE_TABS)throw new Error("Three live content contexts already exist");
        const e=document.createElementNS("http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul","browser");
        e.id=id;e.hidden=true;e.setAttribute("type","content");e.setAttribute("flex","1");if(openWindowInfo)e.openWindowInfo=openWindowInfo;
++      // PS4Search private tabs: Gecko's container attribute, set before the context exists.
++      if(Number.isInteger(options?.context)&&options.context>0)e.setAttribute("usercontextid",String(options.context));
        $("content-deck").appendChild(e);contents.set(id,e);return e;
-@@ -337,6 +541,9 @@ function initializeOrbisFoxShell() {
+     },
+     selectContent(id){
+@@ -335,8 +598,21 @@ function initializeOrbisFoxShell() {
+       for(const [key,e] of contents){if(e.hidden!==(key!==id))e.hidden=key!==id;const bc=e.frameLoader?.browsingContext;if(bc)bc.isActive=key===id;}
+     },
      removeContent(id){if(!contents.has(id))return;const e=contents.get(id);e.remove();contents.delete(id);},
++    // A 320x180 JPEG of what the page shows now (chrome-only canvas.drawWindow), for All tabs.
++    captureThumbnail(win){
++      const width=Math.max(320,Math.min(1920,Math.round(win.innerWidth)||1280)),height=Math.round(width*9/16);
++      if(!thumbCanvas){thumbCanvas=document.createElementNS("http://www.w3.org/1999/xhtml","canvas");thumbCanvas.width=320;thumbCanvas.height=180;}
++      const context=thumbCanvas.getContext("2d");if(typeof context?.drawWindow!=="function")throw new Error("drawWindow unavailable");
++      context.save();
++      try{context.scale(320/width,180/height);context.drawWindow(win,Math.round(win.scrollX)||0,Math.round(win.scrollY)||0,width,height,"rgb(255,255,255)",context.DRAWWINDOW_DO_NOT_FLUSH||0);}
++      finally{context.restore();}
++      return thumbCanvas.toDataURL("image/jpeg",0.6);
++    },
      renderTabs(tabs,active){
        selected=active;const alive=new Set(tabs.map(t=>t.id));
 +      // PS4Search: the toolbar (and native chrome) shows three consecutive tabs
@@ -5052,11 +5317,11 @@ index 459869a..bca0e31 100644
        for(const [id,label] of labels)if(!alive.has(id)){label.container.remove();labels.delete(id);}
        for(const tab of tabs){
          let label=labels.get(tab.id);
-@@ -355,14 +562,16 @@ function initializeOrbisFoxShell() {
+@@ -355,30 +631,33 @@ function initializeOrbisFoxShell() {
              container.appendChild(button);container.appendChild(close);$("tab-buttons").appendChild(container);label={container,button,title,dot,close};
            }labels.set(tab.id,label);
          }
-+        property(label.container,'hidden',!shown.has(tab.id));attribute(label.button,'data-suspended',String(!!tab.suspended));
++        property(label.container,'hidden',!shown.has(tab.id));attribute(label.button,'data-suspended',String(!!tab.suspended));attribute(label.button,'data-private',String(!!tab.private));
          property(label.close,'disabled',tabs.length<=1);setIcon(label.dot,tab.location,tab.favicon);text(label.title,tab.title||"Untitled");if(label.dot.dataset.busy!==String(!!tab.busy))label.dot.dataset.busy=String(!!tab.busy);attribute(label.button,"aria-selected",String(tab.id===active));
        }
        property($("new-tab"),'disabled',tabs.length>=OrbisFoxShellModel.MAX_TABS);
@@ -5070,7 +5335,12 @@ index 459869a..bca0e31 100644
        const add=(element,code)=>{if(!element?.getBoundingClientRect)return;const r=element.getBoundingClientRect();
          const x=Math.round(r.left),y=Math.round(r.top),w=Math.round(r.width),h=Math.round(r.height);
          if(!element.hidden&&element.getClientRects().length&&x>=0&&y>=0&&w>0&&h>0&&x+w<=1280&&(code>=43?y>=650&&y+h<=720:y+h<=104))controls.push([code,x,y,w,h,element.disabled?0:1].join(',')+';');};
-@@ -374,8 +583,9 @@ function initializeOrbisFoxShell() {
+       if(!fullscreen){for(const [name,code] of [['back',1],['forward',2],['reload',3],['home',4],['address',5],['menu-button',6],['bookmark-button',7],['new-tab',8],['site-identity',9]])add($(name),code);
+         for(const [i,id] of ids.entries()){add(labels.get(id).button,10+i);add(labels.get(id).close,20+i);}}
+       if(!$("find-bar").hidden)for(const [name,code] of [['find-text',43],['find-previous',44],['find-next',45],['find-close',46]])add($(name),code);
+-      return [2,fullscreen?1:0,webReady?1:0,selected,...Array.from({length:3},(_,i)=>ids[i]||''),actions.zoomValue?.()||100].join('|')+'|'+controls.join('');
++      return [3,fullscreen?1:0,webReady?1:0,selected,...Array.from({length:3},(_,i)=>ids[i]||''),actions.zoomValue?.()||100,accentHex].join('|')+'|'+controls.join('');
+     },
      nativeCommand(wire){
        if(typeof wire!=='string'||nativeEditing)return false;const match=/^(\d{1,2}):([a-z0-9-]*)$/.exec(wire);if(!match)return false;
        const code=Number(match[1]),target=match[2];
@@ -5081,8 +5351,12 @@ index 459869a..bca0e31 100644
 +      else if(code===13||code===14){if(!fullscreen)return false;actions.seekMedia?.(code===13?-10:10);showMediaOsd();}
        else if(code===1)actions.back();else if(code===2)actions.forward();else if(code===3)actions.reload();
        else if(code===4){actions.navigate('home');page();}else if(code===5)edit();else if(code===7)command('bookmark');else if(code===8){if(!actions.newTab())return false;page();}
-       else if(code>=30&&code<=34)command(['fullscreen','bookmark','bookmarks','history','settings'][code-30]);else if(code===36)command('exit');else if(code===37)command('closed-tabs');else if(code===9)command('site-info');else if(code===38)command('find');else if(code===39)command('zoom-out');else if(code===40)command('zoom-in');else if(code===41)command('zoom-reset');else if(code===42)escape();else if(code>=43&&code<=46)command(['find-edit','find-previous','find-next','find-close'][code-43]);else return false;
-@@ -389,28 +599,49 @@ function initializeOrbisFoxShell() {
+-      else if(code>=30&&code<=34)command(['fullscreen','bookmark','bookmarks','history','settings'][code-30]);else if(code===36)command('exit');else if(code===37)command('closed-tabs');else if(code===9)command('site-info');else if(code===38)command('find');else if(code===39)command('zoom-out');else if(code===40)command('zoom-in');else if(code===41)command('zoom-reset');else if(code===42)escape();else if(code>=43&&code<=46)command(['find-edit','find-previous','find-next','find-close'][code-43]);else return false;
++      else if(code>=30&&code<=34)command(['fullscreen','bookmark','bookmarks','history','settings'][code-30]);else if(code===36)command('exit');else if(code===37)command('closed-tabs');else if(code===9)command('site-info');else if(code===38)command('find');else if(code===39)command('zoom-out');else if(code===40)command('zoom-in');else if(code===41)command('zoom-reset');else if(code===42)escape();else if(code>=43&&code<=46)command(['find-edit','find-previous','find-next','find-close'][code-43]);else if(code>=47&&code<=49)command(['tab-grid','downloads','new-private-tab'][code-47]);else return false;
+       return true;
+     },
+     canScroll(){return !homeVisible&&!nativeEditing&&panels.every(id=>$(id).hidden);},
+@@ -389,28 +668,55 @@ function initializeOrbisFoxShell() {
      },
      isEditing(){return nativeEditing;},
      editText(text,options={}){edit("text",text,options);},
@@ -5134,6 +5408,12 @@ index 459869a..bca0e31 100644
          return;
        }
        if(nativeEditing)return;
++      if(name==="reload"&&!$("tab-grid-panel").hidden){
++        // Triangle closes the tab whose card is selected (its own Close button does the work).
++        const card=pointer?null:/^grid-(?:tab|close)-(\d+)$/.exec(focused?.dataset?.control||"");
++        if(card)[...$("tab-grid").querySelectorAll("[data-control]")].find(e=>e.dataset.control==="grid-close-"+card[1]&&!e.disabled)?.click();
++        return;
++      }
 +      if(fullscreen&&panels.every(id=>$(id).hidden)){
 +        if(name==="reload"){actions?.toggleMedia?.();showMediaOsd();return;}
 +        if(name==="previousTab"||name==="nextTab"){actions?.seekMedia?.(name==="previousTab"?-10:10);showMediaOsd();return;}
@@ -5141,7 +5421,12 @@ index 459869a..bca0e31 100644
        if(["left","right","up","down"].includes(name)){
          if(focused===$("default-zoom")&&(name==="left"||name==="right")){saveSettings({defaultZoom:Math.max(50,Math.min(200,Number(focused.value)+(name==='left'?-10:10)))});return;}
          if(focused===$("cursor-speed")&&(name==="left"||name==="right")){
-@@ -428,10 +659,16 @@ function initializeOrbisFoxShell() {
+@@ -425,13 +731,21 @@ function initializeOrbisFoxShell() {
+     },
+     update(state,diagnostics,gates){
+       latest=state;homeVisible=state.location===OrbisFoxShellModel.HOME;property($("home-screen"),'hidden',!homeVisible);
++      if(appearance===null)applyAppearance(actions?.settings?.()||{});
++      if(homeVisible)renderHome(state);
        property($("home-go"),'disabled',!gates.web);property($("home-search"),'disabled',!gates.web);
        property($("bookmark-button"),'disabled',!gates.bookmarksAvailable||!/^https?:\/\//i.test(state.location));
        if(webReady!==!!gates.web){webReady=!!gates.web;for(const list of [$("bookmark-list"),$("recent-list")])for(const button of list.querySelectorAll("button"))button.disabled=!webReady;}
@@ -5159,7 +5444,7 @@ index 459869a..bca0e31 100644
        property($("back"),'disabled',!state.canBack);property($("forward"),'disabled',!state.canForward);
        if($("reload").dataset.busy!==String(!!state.busy))$("reload").dataset.busy=String(!!state.busy);property($("reload"),'title',state.busy?"Stop":"Reload");attribute($("reload"),"aria-label",state.busy?"Stop":"Reload");
        if(!api.isEditing()&&document.activeElement!==$("address"))property($("address"),'value',homeVisible?"":state.location);
-@@ -439,7 +676,9 @@ function initializeOrbisFoxShell() {
+@@ -439,7 +753,9 @@ function initializeOrbisFoxShell() {
        const security=homeVisible?"local":typeof state.security==="string"?state.security:state.location.startsWith("http:")?"insecure":state.location.startsWith("https:")?"":"local";
        attribute($("site-identity"),"data-security",security);text($("security"),SECURITY_LABELS[security]??"");
        attribute($("site-identity"),"aria-label",security==="secure"?"Secure connection — site information":security==="insecure"||security==="broken"?"Connection not secure — site information":"Site information");
@@ -5170,7 +5455,7 @@ index 459869a..bca0e31 100644
        if(!$("fullscreen-notice").hidden&&Date.now()>=fullscreenNoticeUntil){$("fullscreen-notice").hidePopover?.();$("fullscreen-notice").hidden=true;}
        property($("browser-footer"),'hidden',fullscreen||!(state.busy||state.error||Date.now()<statusUntil));text($("status"),state.message);if($("status").dataset.error!==String(!!state.error))$("status").dataset.error=String(!!state.error);
        text($("diagnostic-text"),diagnostics);
-@@ -448,6 +687,14 @@ function initializeOrbisFoxShell() {
+@@ -448,6 +764,14 @@ function initializeOrbisFoxShell() {
        // Gecko reports only after every cleaner settles; never leave the user guessing.
        if(clearPendingSince&&Date.now()-clearPendingSince>60000){clearPendingSince=0;text($("settings-status"),"Clearing is taking longer than expected. You can keep browsing.");}
      },
@@ -5186,65 +5471,268 @@ index 459869a..bca0e31 100644
    });
    window.OrbisFoxShell=api;
 diff --git a/gecko/orbisfox/fixtures/browser.css b/gecko/orbisfox/fixtures/browser.css
-index 7289a4d..cc60b4c 100644
+index 7289a4d..7fc69b0 100644
 --- a/gecko/orbisfox/fixtures/browser.css
 +++ b/gecko/orbisfox/fixtures/browser.css
-@@ -8,6 +8,52 @@ body[data-fullscreen='true']>header,body[data-fullscreen='true']>footer{display:
- #find-bar{flex:none;z-index:25;display:flex;align-items:center;gap:8px;height:58px;box-sizing:border-box;padding:8px 12px;background:#2b2a33;border-top:1px solid #5b5b66;color:#fbfbfe}#find-bar[hidden]{display:none}#find-text{width:300px;max-width:45%;height:36px;box-sizing:border-box;border:1px solid #858593;border-radius:5px;background:#1c1b22;color:#fbfbfe;padding:7px 10px;font:inherit}#find-bar button{display:flex;align-items:center;justify-content:center}#find-status{font-size:14px;color:#cfcfd8}.zoom-row #zoom-value{text-align:center;flex:1}
- 
- #site-identity{display:flex;align-items:center;gap:6px;flex:none;min-width:0;min-height:30px;padding:2px 6px;border-radius:6px;color:#96a3ba;font-size:12px}#site-identity .icon{width:18px;height:18px}.identity-secure,.identity-insecure,.identity-local{display:none}#site-identity[data-security='secure'] .identity-secure,#site-identity[data-security='insecure'] .identity-insecure,#site-identity[data-security='broken'] .identity-insecure,#site-identity[data-security='local'] .identity-local{display:block}#site-identity[data-security='insecure'],#site-identity[data-security='broken']{color:#ffad78}#security{white-space:nowrap}#security:empty{display:none}
+@@ -1,13 +1,243 @@
+-#fullscreen-notice{position:fixed;z-index:50;top:18px;left:50%;transform:translateX(-50%);max-width:85%;padding:12px 20px;border:1px solid #8fa1bc;border-radius:8px;background:#171f30;color:#fff;pointer-events:none;font-size:17px}#fullscreen-notice[hidden]{display:none}
+-html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#11151e;color:#e9edf5;font:17px 'Noto Sans',sans-serif}
+-body{display:flex;flex-direction:column}header{flex:none;background:#171b26;border-bottom:1px solid #384052}#tabs{display:flex;align-items:center;height:43px;padding:0 12px;gap:8px}#brand{font-size:17px;font-weight:700;color:#ff963c;padding-right:14px}#tab-buttons{display:flex;gap:6px;min-width:0}.tab-item{display:flex;align-items:center;border-radius:9px 9px 0 0;background:#222939}.tab-close{min-width:28px;width:28px;padding:3px}.tab-close .icon{width:18px;height:18px}.tab-button{display:flex;align-items:center;gap:10px;min-width:120px;max-width:210px;height:36px;align-self:flex-end;background:#282f40;border:1px solid #434b5e;border-bottom:0;border-radius:9px 9px 0 0}.tab-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.site-icon{width:20px;height:20px;flex:none;object-fit:contain;vertical-align:middle;margin-right:8px}.site-icon[data-busy='true']{opacity:.5;outline:1px solid #ff963c;border-radius:3px}#mode{color:#96a3ba;font-size:12px;letter-spacing:1px}.spacer{flex:1}nav{height:60px;display:flex;align-items:center;gap:8px;padding:0 12px;background:#222939}button{border:1px solid transparent;border-radius:7px;background:transparent;color:#e9edf5;font:inherit;min-width:40px;min-height:38px;padding:5px 11px;cursor:pointer}nav button{display:flex;align-items:center;justify-content:center}.icon{pointer-events:none;display:block;width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.stop-icon{display:none}#reload[data-busy='true'] .reload-icon{display:none}#reload[data-busy='true'] .stop-icon{display:block}button:hover{background:#354158}button:disabled{opacity:.33;cursor:default}button:focus-visible,input:focus-visible,[data-focused='true']{outline:3px solid #ffac64;outline-offset:1px;background:#36435a}#address-wrap{display:flex;align-items:center;flex:1;gap:12px;min-width:0;background:#111722;border:1px solid #475067;border-radius:9px;padding:0 13px;height:40px}#security{font-size:12px;color:#96a3ba;white-space:nowrap}#address{width:100%;min-width:0;border:0;background:transparent;color:#e9edf5;font:16px 'Noto Sans',sans-serif;padding:7px;outline-offset:0}main{flex:1;min-height:0;display:flex;background:#fff}#content-deck > browser{flex:1;min-width:0;min-height:0;width:100%;height:100%}#content-deck > browser[hidden]{display:none}.tab-button[aria-selected='false']{background:#171b26;border-color:transparent}.status-popup{position:fixed;z-index:30;bottom:0;left:0;max-width:70%;padding:6px 12px;border:1px solid #5b5b66;border-radius:0 5px 0 0;background:#2b2a33;color:#fbfbfe;font-size:13px}.status-popup[hidden]{display:none}#bookmark-button[aria-pressed='true'] .icon{fill:#00ddff;stroke:#00ddff}.zoom-row{display:flex;align-items:center;justify-content:space-between}hr{width:100%;border:0;border-top:1px solid #5b5b66}#status{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:760px}#status[data-error='true']{color:#ffad78}#focus-hint{white-space:nowrap;color:#8fa1bc}section{position:absolute;z-index:10;background:#222939;border:1px solid #536078;border-radius:12px;box-shadow:0 10px 30px #0008;padding:18px}section[hidden]{display:none}h2{font-size:20px;margin:0 0 13px;color:#ffac64}#menu-panel{right:14px;top:105px;width:349px;padding:8px;display:flex;flex-direction:column;gap:0}#menu-panel[hidden]{display:none}#menu-panel button{text-align:left}#menu-panel p{color:#aebad0;font-size:13px;line-height:1.5;margin-bottom:0}#diagnostic-panel{left:10%;right:10%;top:130px;bottom:60px}#diagnostic-text{white-space:pre-wrap;overflow:auto;max-height:calc(100% - 90px);font:14px 'Noto Sans',sans-serif;color:#c2d0e5}
+-
+-body[data-fullscreen='true']>header,body[data-fullscreen='true']>footer{display:none}#content-deck{position:relative}#home-screen{inset:0;overflow:auto;border:0;border-radius:0;box-shadow:none;padding:28px 10%;background:radial-gradient(ellipse at top,#303e58,#111722 75%);color:#e9edf5}#home-screen[hidden]{display:none}.home-hero{text-align:center}.home-hero h1{font-size:36px;margin:10px 0 24px}.home-search-row{display:flex;gap:10px;max-width:740px;margin:auto}.home-search-row input{flex:1;min-width:0;background:#171f30;color:#e9edf5;border:1px solid #64728b;border-radius:12px;padding:13px;font:18px 'Noto Sans',sans-serif}.home-search-row button{background:#354158;border-color:#536078}#bookmark-list,#recent-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0 20px}.home-heading{margin:28px 0 12px}#recent-empty{color:#aebad0}.bookmark-row{background:#222e44;border:1px solid #46546b;border-radius:12px}.bookmark-row button{width:100%;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:14px}#menu-panel{max-height:calc(100% - 150px);overflow:auto}
+-#settings-panel{left:0;right:0;top:104px;bottom:32px;overflow:auto;border-radius:0;padding:28px 10%;background:#171f30}#settings-panel h1{font-size:32px;margin:0 0 28px}#settings-panel h2{margin-top:24px}.engine-options{display:flex;gap:12px}.engine-options button{border-color:#536078;background:#222939}.engine-options button[aria-pressed='true']{border-color:#ff963c;background:#57422f}input[type='range']{appearance:none;display:block;width:600px;max-width:100%;height:44px;background:transparent;margin:16px 0;cursor:pointer;accent-color:#00ddff}input[type='range']::-moz-range-track{height:8px;border:1px solid #858593;border-radius:5px;background:#535360}input[type='range']::-moz-range-progress{height:8px;border-radius:5px;background:#00ddff}input[type='range']::-moz-range-thumb{width:26px;height:26px;border:3px solid #00ddff;border-radius:50%;background:#fbfbfe;box-shadow:0 2px 5px #0008}input[type='range']:focus-visible::-moz-range-thumb{box-shadow:0 0 0 5px #00ddff55}.range-shell{position:relative;width:600px;max-width:100%;height:52px;margin:16px 0;--fill:0%}.range-visual{position:absolute;left:14px;right:14px;top:21px;height:10px;border-radius:8px;background:#626274;pointer-events:none}.range-fill{display:block;width:var(--fill);height:100%;border-radius:8px;background:#00ddff}.range-knob{position:absolute;left:var(--fill);top:50%;transform:translate(-50%,-50%);width:28px;height:28px;box-sizing:border-box;border:4px solid #00ddff;border-radius:50%;background:#fbfbfe;box-shadow:0 2px 7px #0009}.range-shell:focus-within .range-knob{box-shadow:0 0 0 5px #00ddff55}.range-shell input[type='range']{position:absolute;inset:0;width:100%;height:52px;margin:0;opacity:0}#settings-status{color:#aebad0}.settings-tabs{display:flex;gap:12px;border-bottom:1px solid #536078;padding-bottom:12px}.settings-tabs [aria-selected='true']{border-color:#ff963c;background:#57422f}.diagnostics-row{display:flex;gap:16px;align-items:center}#diagnostics-toggle[aria-checked='true']{border-color:#00ddff;background:#24434b}.settings-note{color:#aebad0;max-width:880px;line-height:1.5}.controls-guide{display:grid;grid-template-columns:240px 1fr;gap:14px 28px;max-width:900px}.controls-guide dt{font-weight:600}.controls-guide dd{margin:0;color:#c7d3e8}
+-#library-panel{inset:0;overflow:auto;border:0;border-radius:0;box-shadow:none;background:#171f30;padding:24px 8%}.library-heading{display:flex;align-items:center;justify-content:space-between;gap:20px}.library-heading h1{font-size:30px;margin:0 0 18px}.library-tabs{display:flex;gap:12px;margin-bottom:16px}.library-tabs button{border:1px solid #536078}.library-tabs button[aria-pressed='true']{border-color:#ff963c;background:#57422f}#library-status{color:#aebad0}.library-row{display:flex;gap:12px;align-items:center;padding:10px;border-bottom:1px solid #384052}.library-link{flex:1;min-width:0;text-align:left}.library-link span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.library-url,.library-date{font-size:13px;color:#aebad0}.library-date{white-space:nowrap}#library-more{margin-top:20px;border:1px solid #536078}
+-#find-bar{flex:none;z-index:25;display:flex;align-items:center;gap:8px;height:58px;box-sizing:border-box;padding:8px 12px;background:#2b2a33;border-top:1px solid #5b5b66;color:#fbfbfe}#find-bar[hidden]{display:none}#find-text{width:300px;max-width:45%;height:36px;box-sizing:border-box;border:1px solid #858593;border-radius:5px;background:#1c1b22;color:#fbfbfe;padding:7px 10px;font:inherit}#find-bar button{display:flex;align-items:center;justify-content:center}#find-status{font-size:14px;color:#cfcfd8}.zoom-row #zoom-value{text-align:center;flex:1}
+-
+-#site-identity{display:flex;align-items:center;gap:6px;flex:none;min-width:0;min-height:30px;padding:2px 6px;border-radius:6px;color:#96a3ba;font-size:12px}#site-identity .icon{width:18px;height:18px}.identity-secure,.identity-insecure,.identity-local{display:none}#site-identity[data-security='secure'] .identity-secure,#site-identity[data-security='insecure'] .identity-insecure,#site-identity[data-security='broken'] .identity-insecure,#site-identity[data-security='local'] .identity-local{display:block}#site-identity[data-security='insecure'],#site-identity[data-security='broken']{color:#ffad78}#security{white-space:nowrap}#security:empty{display:none}
 -#keyboard-panel{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-end;justify-content:center;padding:20px;border:0;border-radius:0;background:#0006;box-shadow:none}#keyboard-panel[hidden],.keyboard-input[hidden]{display:none}#keyboard-card{width:1080px;max-width:100%;max-height:100%;overflow:auto;box-sizing:border-box;padding:20px;background:#171f30;border:1px solid #64728b;border-radius:12px;box-shadow:0 8px 30px #000a}#keyboard-card h2{margin:0 0 10px}.keyboard-input{display:block;box-sizing:border-box;width:100%;height:62px;resize:none;padding:8px 12px;margin-bottom:14px;border:1px solid #64728b;border-radius:7px;background:#111722;color:#fff;font:20px 'Noto Sans',sans-serif}.keyboard-row{display:flex;gap:8px;justify-content:center;margin:8px 0}.keyboard-row button{flex:1;min-width:0;min-height:44px;padding:5px 3px;border:1px solid #536078;background:#28354b}.keyboard-row button[data-focused='true']{background:#57422f;border-color:#ff963c}#keyboard-note,.keyboard-help{font-size:14px;color:#b7c5dc;margin:10px 0 0}
-+/* PS4Search 0.3.6: keyboard styled after the PS4's own: dark panel docked at the bottom, white text box, rounded keys, bright selected key, button hints. */#keyboard-panel{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-end;justify-content:center;padding:0 0 18px;border:0;border-radius:0;background:linear-gradient(#0000 30%,#000a);box-shadow:none}#keyboard-panel[hidden],.keyboard-input[hidden]{display:none}#keyboard-card{width:1010px;max-width:100%;max-height:100%;overflow:auto;box-sizing:border-box;padding:16px 18px 12px;background:linear-gradient(#2b2d33f2,#1b1c20f5);border:1px solid #ffffff24;border-radius:14px;box-shadow:0 10px 40px #000c,inset 0 1px 0 #ffffff1a}#keyboard-card h2{margin:0 0 8px;font-size:15px;font-weight:400;letter-spacing:.5px;color:#c9ced8}.keyboard-input{display:block;box-sizing:border-box;width:100%;height:52px;resize:none;padding:10px 14px;margin-bottom:12px;border:0;border-radius:6px;background:#f4f5f7;color:#16181d;font:21px 'Noto Sans',sans-serif;box-shadow:inset 0 1px 3px #0005}#keyboard-keys{display:flex;flex-direction:column;gap:7px}.keyboard-row{display:flex;gap:7px;margin:0}.keyboard-row .key{position:relative;flex:1 1 0;min-width:0;height:50px;min-height:0;padding:0 4px;border:0;border-radius:7px;background:linear-gradient(#4a4d55,#3b3e45);color:#f2f4f8;font:21px 'Noto Sans',sans-serif;box-shadow:0 2px 0 #15161a,inset 0 1px 0 #ffffff1f;outline:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.keyboard-row .key-special{background:linear-gradient(#34373d,#2a2c31);color:#d9dde5;font-size:17px}.keyboard-row .key-action{background:linear-gradient(#3d6fd6,#2f58b0);color:#fff}.keyboard-row .key[data-state='on']{color:#7fd0ff}.keyboard-row .key[data-state='locked']{color:#16181d;background:linear-gradient(#9bdcff,#6cbcef)}.keyboard-row .key[data-hint]::after{content:attr(data-hint);position:absolute;right:5px;bottom:2px;font-size:10px;line-height:12px;letter-spacing:.3px;color:#ffffff80}.keyboard-row .key[data-focused='true']{background:linear-gradient(#ffffff,#e4e8ee);color:#101216;outline:0;box-shadow:0 0 0 2px #8fd3ff,0 0 16px 3px #5fb8ffb3;z-index:1}.keyboard-row .key[data-focused='true']::after{color:#10121699}#keyboard-note{font-size:13px;color:#aab1bd;margin:10px 2px 0}.keyboard-help{font-size:13px;color:#aab1bd;margin:6px 2px 0}.keyboard-help span{display:inline-block;margin:0 4px 0 10px;padding:0 6px;border-radius:9px;background:#ffffff1f;color:#e6e9ef;font-size:11px;line-height:17px}.keyboard-help span:first-child{margin-left:0}
- #site-panel{left:180px;top:105px;width:480px}#site-host{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#site-connection{margin:0 0 8px}#site-connection[data-security='secure']{color:#7fe0a0}#site-connection[data-security='insecure'],#site-connection[data-security='broken']{color:#ffad78}#site-issuer:empty{display:none}
- .library-action{flex:none;border:1px solid #536078}.engine-options+.diagnostics-row,.diagnostics-row+.diagnostics-row{margin-top:12px}#restore-session[aria-checked='true'],#gpc-toggle[aria-checked='true']{border-color:#00ddff;background:#24434b}#restore-session,#gpc-toggle,#clear-site-data{border:1px solid #536078}#clear-site-data[data-confirm='true']{border-color:#ffad78;background:#4b2f24}.engine-options{flex-wrap:wrap}#home-page-value{color:#e9edf5;word-break:break-all}
-+/* PS4Search */
-+#tab-count{min-width:56px;font-variant-numeric:tabular-nums}
-+.tab-button[data-suspended="true"] .tab-title{opacity:.6;font-style:italic}
-+#tab-grid-panel{position:absolute;inset:0;z-index:20;overflow:auto;border:0;border-radius:0;box-shadow:none;background:#171f30;padding:24px 5%}
-+#tab-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-top:12px}
-+.tab-card{display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:rgba(255,255,255,.06);border:2px solid transparent}
-+.tab-card[data-active="true"]{border-color:#3b82f6}
-+.tab-card[data-live="false"]{opacity:.75}
-+.tab-card-open{display:grid;grid-template-columns:20px 1fr;grid-template-rows:auto auto auto;column-gap:8px;row-gap:2px;text-align:start;min-height:84px;padding:8px}
-+.tab-card-open .site-icon{grid-row:1/4;align-self:start;width:20px;height:20px}
-+.tab-card-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-+.tab-card-host,.tab-card-state{font-size:.85em;opacity:.75;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-+.tab-card[data-live="false"] .tab-card-state{font-style:italic}
-+/* PS4Search updates */
-+#menu-button[data-update="true"]{position:relative}
-+#menu-button[data-update="true"]::after{content:"";position:absolute;top:6px;right:6px;width:10px;height:10px;border-radius:50%;background:#4fa3ff;box-shadow:0 0 0 2px #10141f}
-+#update-menu{color:#8cc4ff;font-weight:600}
-+#update-status{margin:6px 0;line-height:1.4}
-+#update-notes:empty{display:none}
-+/* PS4Search 0.3: loading bar, keyboard suggestions, site blocking */
-+#load-progress{position:absolute;top:0;left:0;right:0;z-index:30;height:3px;pointer-events:none;background:#4fa3ff22}
+-#site-panel{left:180px;top:105px;width:480px}#site-host{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#site-connection{margin:0 0 8px}#site-connection[data-security='secure']{color:#7fe0a0}#site-connection[data-security='insecure'],#site-connection[data-security='broken']{color:#ffad78}#site-issuer:empty{display:none}
+-.library-action{flex:none;border:1px solid #536078}.engine-options+.diagnostics-row,.diagnostics-row+.diagnostics-row{margin-top:12px}#restore-session[aria-checked='true'],#gpc-toggle[aria-checked='true']{border-color:#00ddff;background:#24434b}#restore-session,#gpc-toggle,#clear-site-data{border:1px solid #536078}#clear-site-data[data-confirm='true']{border-color:#ffad78;background:#4b2f24}.engine-options{flex-wrap:wrap}#home-page-value{color:#e9edf5;word-break:break-all}
++/* PS4Search 0.4.0 chrome styles.
++ * Every colour comes from the tokens below. Settings > Appearance picks the theme
++ * (data-theme) and the accent colour (data-accent), set on <html>.
++ * No animations or transitions: every chrome repaint is drawn in software on the PS4.
++ * The header stays exactly 104 px tall (43 + 60 + 1): the native toolbar layer
++ * only accepts controls inside it. */
++:root{
++  --bg:#0f131c;--bar:#161b27;--bar-2:#1f2635;--surface:#1a2130;--surface-2:#242d40;--field:#0d121b;
++  --border:#333d52;--border-strong:#55627c;--text:#e9edf5;--muted:#a3afc5;--hover:#2b3650;
++  --accent:#4fa3ff;--accent-ink:#07111f;--danger:#ff8f73;--ok:#62d68f;--shadow:0 10px 30px #0008;
++  --accent-soft:color-mix(in srgb,var(--accent) 22%,var(--surface));
++  --accent-text:color-mix(in srgb,var(--accent) 82%,var(--text));
++}
++:root[data-theme='black']{--bg:#000;--bar:#09090b;--bar-2:#131316;--surface:#101013;--surface-2:#1b1b20;--field:#000;--border:#2a2a31;--border-strong:#4a4a55;--muted:#a0a3ad;--hover:#25252c}
++:root[data-theme='graphite']{--bg:#1a1b1e;--bar:#222327;--bar-2:#2b2c31;--surface:#26272c;--surface-2:#313339;--field:#16171a;--border:#42444c;--border-strong:#62656f;--muted:#aeb1b9;--hover:#3a3c44}
++:root[data-theme='light']{--bg:#eef1f6;--bar:#fff;--bar-2:#f3f5f9;--surface:#fff;--surface-2:#eef1f6;--field:#fff;--border:#ccd3df;--border-strong:#98a3b6;--text:#141821;--muted:#56617a;--hover:#e2e7f0;--danger:#c2410c;--ok:#15803d;--shadow:0 10px 30px #0003;
++  --accent-text:color-mix(in srgb,var(--accent) 55%,var(--text))}
++:root[data-accent='orange']{--accent:#ff963c}
++:root[data-accent='red']{--accent:#ff5d6c}
++:root[data-accent='green']{--accent:#4fd08a}
++:root[data-accent='purple']{--accent:#a78bfa}
++:root[data-accent='pink']{--accent:#ff7ac3}
++:root[data-accent='gold']{--accent:#ffcc4d}
++:root[data-accent='teal']{--accent:#2dd4bf}
++
++html,body{margin:0;width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);font:17px 'Noto Sans',sans-serif}
++body{display:flex;flex-direction:column}
++button{border:1px solid transparent;border-radius:8px;background:transparent;color:var(--text);font:inherit;min-width:40px;min-height:38px;padding:5px 11px;cursor:pointer}
++button:hover{background:var(--hover)}
++button:disabled{opacity:.33;cursor:default}
++button:focus-visible,input:focus-visible,[data-focused='true']{outline:3px solid var(--accent);outline-offset:1px;background:var(--hover)}
++.icon{pointer-events:none;display:block;width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
++.spacer{flex:1}
++hr{width:100%;border:0;border-top:1px solid var(--border)}
++h2{font-size:20px;margin:0 0 13px;color:var(--accent-text)}
++.site-icon{width:20px;height:20px;flex:none;object-fit:contain;vertical-align:middle;margin-right:8px}
++.site-icon[data-busy='true']{opacity:.5;outline:1px solid var(--accent);border-radius:3px}
++
++/* ---- Header: tab strip (43 px) and toolbar (60 px) ---- */
++header{flex:none;background:var(--bar);border-bottom:1px solid var(--border)}
++body[data-fullscreen='true']>header,body[data-fullscreen='true']>footer{display:none}
++#tabs{display:flex;align-items:center;height:43px;padding:0 12px;gap:8px}
++#brand{font-size:17px;font-weight:700;letter-spacing:.2px;color:var(--accent-text);padding-right:14px}
++#tab-buttons{display:flex;align-self:flex-end;gap:6px;min-width:0}
++.tab-item{display:flex;align-items:center;border-radius:10px 10px 0 0;background:var(--bar-2)}
++.tab-button{display:flex;align-items:center;gap:10px;min-width:120px;max-width:210px;height:36px;background:var(--bar-2);border:1px solid var(--border-strong);border-bottom:0;border-radius:10px 10px 0 0;box-shadow:inset 0 2px 0 var(--accent)}
++.tab-button[aria-selected='false']{background:var(--bar);border-color:transparent;box-shadow:none;color:var(--muted)}
++.tab-button[data-suspended='true'] .tab-title{opacity:.6;font-style:italic}
++.tab-button[data-private='true'] .tab-title::before{content:'Private · ';color:var(--accent-text);font-style:normal}
++.tab-title{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
++.tab-close{min-width:28px;width:28px;padding:3px}
++.tab-close .icon{width:18px;height:18px}
++#tab-count{min-width:56px;font-variant-numeric:tabular-nums;color:var(--muted)}
++#mode{color:var(--muted);font-size:12px;letter-spacing:1px}
++nav{height:60px;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--bar-2)}
++nav button{display:flex;align-items:center;justify-content:center}
++.stop-icon{display:none}
++#reload[data-busy='true'] .reload-icon{display:none}
++#reload[data-busy='true'] .stop-icon{display:block}
++#address-wrap{display:flex;align-items:center;flex:1;gap:12px;min-width:0;background:var(--field);border:1px solid var(--border-strong);border-radius:20px;padding:0 13px;height:40px}
++#address{width:100%;min-width:0;border:0;background:transparent;color:var(--text);font:16px 'Noto Sans',sans-serif;padding:7px;outline-offset:0}
++#address::placeholder,.home-search-row input::placeholder,#find-text::placeholder{color:var(--muted);opacity:1}
++#site-identity{display:flex;align-items:center;gap:6px;flex:none;min-width:0;min-height:30px;padding:2px 6px;border-radius:6px;color:var(--muted);font-size:12px}
++#site-identity .icon{width:18px;height:18px}
++.identity-secure,.identity-insecure,.identity-local{display:none}
++#site-identity[data-security='secure'] .identity-secure,#site-identity[data-security='insecure'] .identity-insecure,#site-identity[data-security='broken'] .identity-insecure,#site-identity[data-security='local'] .identity-local{display:block}
++#site-identity[data-security='secure']{color:var(--ok)}
++#site-identity[data-security='insecure'],#site-identity[data-security='broken']{color:var(--danger)}
++#security{font-size:12px;white-space:nowrap}
++#security:empty{display:none}
++#bookmark-button[aria-pressed='true'] .icon{fill:var(--accent);stroke:var(--accent)}
++#menu-button[data-update='true']{position:relative}
++#menu-button[data-update='true']::after{content:'';position:absolute;top:6px;right:6px;width:10px;height:10px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--bar-2)}
++/* Toolbar download button with a progress bar, as in Chrome and Firefox. */
++#downloads-indicator{position:relative;gap:7px;padding:5px 10px 9px}
++#downloads-indicator[hidden]{display:none}
++#downloads-indicator-text{font-size:13px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
++#downloads-indicator-bar{position:absolute;left:8px;right:8px;bottom:4px;height:4px;border-radius:2px;background:color-mix(in srgb,var(--text) 16%,transparent);overflow:hidden}
++#downloads-indicator-fill{display:block;height:100%;width:var(--progress,0%);background:var(--accent);border-radius:2px}
++/* Unknown size: a steady dim bar, no animation. */
++#downloads-indicator[data-state='unknown'] #downloads-indicator-fill{width:100%;background:color-mix(in srgb,var(--accent) 40%,transparent)}
++#downloads-indicator .downloads-done{display:none}
++#downloads-indicator[data-state='done'] .downloads-arrow{display:none}
++#downloads-indicator[data-state='done'] .downloads-done{display:block;stroke:var(--ok)}
++#downloads-indicator[data-state='done'] #downloads-indicator-bar,#downloads-indicator[data-state='failed'] #downloads-indicator-bar{display:none}
++#downloads-indicator[data-state='failed'] .downloads-arrow{stroke:var(--danger)}
++
++/* ---- Content area ---- */
++main{flex:1;min-height:0;display:flex;background:#fff}
++#content-deck{position:relative}
++#content-deck > browser{flex:1;min-width:0;min-height:0;width:100%;height:100%}
++#content-deck > browser[hidden]{display:none}
++#load-progress{position:absolute;top:0;left:0;right:0;z-index:30;height:3px;pointer-events:none;background:color-mix(in srgb,var(--accent) 15%,transparent)}
 +#load-progress[hidden]{display:none}
-+#load-progress-fill{display:block;height:100%;width:var(--progress,8%);background:#4fa3ff}
++#load-progress-fill{display:block;height:100%;width:var(--progress,8%);background:var(--accent)}
++.status-popup{position:fixed;z-index:30;bottom:0;left:0;max-width:70%;padding:6px 12px;border:1px solid var(--border-strong);border-left:0;border-bottom:0;border-radius:0 8px 0 0;background:var(--surface);color:var(--text);font-size:13px}
++.status-popup[hidden]{display:none}
++#status{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;max-width:760px}
++#status[data-error='true']{color:var(--danger)}
++#focus-hint{white-space:nowrap;color:var(--muted)}
++#fullscreen-notice{position:fixed;z-index:50;top:18px;left:50%;transform:translateX(-50%);max-width:85%;padding:12px 20px;border:1px solid #8fa1bc;border-radius:8px;background:#171f30;color:#fff;pointer-events:none;font-size:17px}
++#fullscreen-notice[hidden]{display:none}
++
++/* ---- Panels ---- */
++section{position:absolute;z-index:10;background:var(--surface);border:1px solid var(--border-strong);border-radius:12px;box-shadow:var(--shadow);padding:18px}
++section[hidden]{display:none}
++.settings-note{color:var(--muted);max-width:880px;line-height:1.5}
++
++/* Home */
++#home-screen{inset:0;overflow:auto;border:0;border-radius:0;box-shadow:none;padding:28px 10%;color:var(--text);background:var(--bg)}
++#home-screen[hidden]{display:none}
++#home-screen[data-background='glow']{background:radial-gradient(ellipse at top,color-mix(in srgb,var(--accent) 26%,var(--bg)),var(--bg) 72%)}
++#home-screen[data-background='horizon']{background:linear-gradient(165deg,color-mix(in srgb,var(--accent) 34%,var(--bg)),var(--bg) 46%,color-mix(in srgb,var(--accent) 12%,var(--bg)))}
++#home-screen[data-background='dots']{background:radial-gradient(color-mix(in srgb,var(--accent) 45%,transparent) 1.5px,transparent 1.7px) 0 0/30px 30px,var(--bg)}
++#home-clock{position:absolute;top:16px;right:26px;margin:0;font-size:15px;color:var(--muted);font-variant-numeric:tabular-nums}
++#home-clock[hidden],#home-private[hidden],#home-stats[hidden],#home-recent[hidden],#bookmarks-hint[hidden],#recent-empty[hidden]{display:none}
++.home-hero{text-align:center}
++.home-hero h1{display:flex;align-items:center;justify-content:center;gap:14px;font-size:38px;letter-spacing:.3px;margin:8px 0 22px}
++.home-logo{width:40px;height:40px;fill:none;stroke:var(--accent);stroke-width:5;stroke-linecap:round}
++#home-private{max-width:740px;margin:0 auto 16px;padding:10px 14px;border:1px solid var(--accent);border-radius:10px;background:var(--accent-soft);line-height:1.45}
++.home-search-row{display:flex;gap:10px;max-width:740px;margin:auto}
++.home-search-row input{flex:1;min-width:0;background:var(--field);color:var(--text);border:1px solid var(--border-strong);border-radius:24px;padding:13px 20px;font:18px 'Noto Sans',sans-serif}
++.home-search-row button{min-width:84px;border-radius:24px;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
++.home-search-row button:hover,.home-search-row button[data-focused='true']{background:color-mix(in srgb,var(--accent) 82%,#fff)}
++#home-stats{text-align:center;margin:14px 0 0;font-size:14px;color:var(--muted)}
++.home-heading{margin:28px 0 12px;font-size:17px;font-weight:600;letter-spacing:.4px;color:var(--muted)}
++#bookmark-list,#recent-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0 20px}
++#recent-empty,#bookmarks-hint{color:var(--muted)}
++.bookmark-row{background:color-mix(in srgb,var(--surface) 88%,transparent);border:1px solid var(--border);border-radius:12px}
++.bookmark-row button{display:flex;align-items:center;gap:4px;width:100%;text-align:left;padding:14px;border-radius:12px}
++.bookmark-row button span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
++
++/* Menu (the PS4 draws its own Options menu; this one is used with the pointer) */
++#menu-panel{right:14px;top:105px;width:349px;padding:8px;display:flex;flex-direction:column;gap:0;max-height:calc(100% - 150px);overflow:auto}
++#menu-panel[hidden]{display:none}
++#menu-panel button{text-align:left}
++#menu-panel p{color:var(--muted);font-size:13px;line-height:1.5;margin-bottom:0}
++#update-menu{color:var(--accent-text);font-weight:600}
++.zoom-row{display:flex;align-items:center;justify-content:space-between}
++.zoom-row #zoom-value{text-align:center;flex:1}
++
++/* Settings */
++#settings-panel{left:0;right:0;top:104px;bottom:0;overflow:auto;border:0;border-radius:0;box-shadow:none;padding:28px 10%;background:var(--bg)}
++#settings-panel h1{font-size:32px;margin:0 0 24px}
++#settings-panel h2{margin-top:30px;padding-top:22px;border-top:1px solid var(--border)}
++#settings-general>h2:first-child,#settings-controls>h2:first-child{border-top:0;padding-top:0;margin-top:22px}
++.settings-tabs{display:flex;gap:12px;border-bottom:1px solid var(--border);padding-bottom:12px}
++.settings-tabs button,.library-tabs button,.engine-options button,[role='switch'],#clear-site-data,#live-tabs,#update-check,#update-install,#diagnostics-clear,#library-more,.library-action,.library-heading button{border-color:var(--border-strong);background:var(--surface-2)}
++.settings-tabs [aria-selected='true'],.library-tabs button[aria-pressed='true'],.engine-options button[aria-pressed='true']{border-color:var(--accent);background:var(--accent-soft)}
++.engine-options{display:flex;flex-wrap:wrap;gap:12px}
++.engine-options+.engine-options{margin-top:12px}
++.diagnostics-row{display:flex;flex-wrap:wrap;gap:16px;align-items:center}
++.engine-options+.diagnostics-row,.diagnostics-row+.diagnostics-row{margin-top:12px}
++/* On/off switches: a dot that takes the accent colour when on. */
++[role='switch']::before{content:'';display:inline-block;width:10px;height:10px;margin-right:10px;border-radius:50%;background:var(--border-strong)}
++[role='switch'][aria-checked='true']{border-color:var(--accent);background:var(--accent-soft)}
++[role='switch'][aria-checked='true']::before{background:var(--accent)}
++#clear-site-data[data-confirm='true']{border-color:var(--danger);background:color-mix(in srgb,var(--danger) 22%,var(--surface))}
++/* Accent colour buttons show their colour. */
++.swatch::before{content:'';display:inline-block;width:16px;height:16px;margin-right:9px;border-radius:50%;vertical-align:-2px;background:var(--swatch);box-shadow:0 0 0 1px #0005}
++#accent-blue{--swatch:#4fa3ff}#accent-orange{--swatch:#ff963c}#accent-red{--swatch:#ff5d6c}#accent-green{--swatch:#4fd08a}
++#accent-purple{--swatch:#a78bfa}#accent-pink{--swatch:#ff7ac3}#accent-gold{--swatch:#ffcc4d}#accent-teal{--swatch:#2dd4bf}
++#home-page-value{color:var(--text);word-break:break-all}
++#settings-status{color:var(--muted)}
++#update-status{margin:6px 0;line-height:1.4}
++#update-notes:empty,#blocker-status:empty{display:none}
++input[type='range']{appearance:none;display:block;width:600px;max-width:100%;height:44px;background:transparent;margin:16px 0;cursor:pointer;accent-color:var(--accent)}
++input[type='range']::-moz-range-track{height:8px;border:1px solid var(--border-strong);border-radius:5px;background:var(--surface-2)}
++input[type='range']::-moz-range-progress{height:8px;border-radius:5px;background:var(--accent)}
++input[type='range']::-moz-range-thumb{width:26px;height:26px;border:3px solid var(--accent);border-radius:50%;background:#fbfbfe;box-shadow:0 2px 5px #0008}
++.range-shell{position:relative;width:600px;max-width:100%;height:52px;margin:16px 0;--fill:0%}
++.range-visual{position:absolute;left:14px;right:14px;top:21px;height:10px;border-radius:8px;background:var(--border-strong);pointer-events:none}
++.range-fill{display:block;width:var(--fill);height:100%;border-radius:8px;background:var(--accent)}
++.range-knob{position:absolute;left:var(--fill);top:50%;transform:translate(-50%,-50%);width:28px;height:28px;box-sizing:border-box;border:4px solid var(--accent);border-radius:50%;background:#fbfbfe;box-shadow:0 2px 7px #0009}
++.range-shell:focus-within .range-knob{box-shadow:0 0 0 5px color-mix(in srgb,var(--accent) 35%,transparent)}
++.range-shell input[type='range']{position:absolute;inset:0;width:100%;height:52px;margin:0;opacity:0}
++.controls-guide{display:grid;grid-template-columns:240px 1fr;gap:14px 28px;max-width:900px}
++.controls-guide dt{font-weight:600}
++.controls-guide dd{margin:0;color:var(--muted)}
++
++/* Library: bookmarks, history, closed tabs, downloads */
++#library-panel{inset:0;overflow:auto;border:0;border-radius:0;box-shadow:none;background:var(--bg);padding:24px 8%}
++.library-heading{display:flex;align-items:center;justify-content:space-between;gap:20px}
++.library-heading h1{font-size:30px;margin:0 0 18px}
++.library-tabs{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:16px}
++#library-status{color:var(--muted)}
++.library-row{display:flex;gap:12px;align-items:center;padding:10px;border-bottom:1px solid var(--border)}
++.library-link{flex:1;min-width:0;text-align:left}
++.library-link span{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
++.library-url,.library-date{font-size:13px;color:var(--muted)}
++.library-date{white-space:nowrap}
++.library-action{flex:none}
++#library-more{margin-top:20px}
++
++/* All tabs: five columns of previews */
++#tab-grid-panel{inset:0;z-index:20;overflow:auto;border:0;border-radius:0;box-shadow:none;background:var(--bg);padding:12px 4%}
++#tab-grid-panel .library-heading h1{flex:1;font-size:24px;margin:0 0 4px}
++#tab-grid-status{margin:0;font-size:14px;color:var(--muted)}
++#tab-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:8px}
++.tab-card{position:relative;display:flex;flex-direction:column;border-radius:12px;background:var(--surface);border:2px solid var(--border);overflow:hidden}
++.tab-card[data-active='true']{border-color:var(--accent)}
++.tab-card-open{display:flex;flex-direction:column;align-items:stretch;gap:5px;min-width:0;min-height:0;padding:5px 5px 6px;border-radius:0;text-align:start}
++.tab-thumb{display:block;width:100%;height:66px;object-fit:cover;object-position:top;border-radius:7px;background:var(--surface-2)}
++.tab-thumb-empty{display:flex;align-items:center;justify-content:center;height:66px;border-radius:7px;background:var(--surface-2);color:var(--muted);font-size:13px}
++.tab-card[data-live='false'] .tab-thumb{opacity:.7}
++.tab-card-head{display:flex;align-items:center;min-width:0;height:24px;padding-right:30px}
++.tab-card-title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
++.tab-card-host{display:none}
++.tab-card-state{position:absolute;top:10px;left:10px;padding:1px 8px;border-radius:9px;background:#000b;color:#fff;font-size:12px}
++.tab-card[data-active='true'] .tab-card-state{background:var(--accent);color:var(--accent-ink)}
++.tab-card .library-action{position:absolute;right:3px;bottom:3px;min-width:28px;min-height:28px;width:28px;padding:0;border-color:transparent;background:transparent;font-size:20px;line-height:1}
++
++/* Find bar */
++#find-bar{flex:none;z-index:25;display:flex;align-items:center;gap:8px;height:58px;box-sizing:border-box;padding:8px 12px;background:var(--bar-2);border-top:1px solid var(--border);color:var(--text)}
++#find-bar[hidden]{display:none}
++#find-text{width:300px;max-width:45%;height:36px;box-sizing:border-box;border:1px solid var(--border-strong);border-radius:8px;background:var(--field);color:var(--text);padding:7px 10px;font:inherit}
++#find-bar button{display:flex;align-items:center;justify-content:center}
++#find-status{font-size:14px;color:var(--muted)}
++
++/* Site information and diagnostics */
++#site-panel{left:180px;top:105px;width:480px}
++#site-host{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
++#site-connection{margin:0 0 8px}
++#site-connection[data-security='secure']{color:var(--ok)}
++#site-connection[data-security='insecure'],#site-connection[data-security='broken']{color:var(--danger)}
++#site-issuer:empty{display:none}
++#site-blocking{margin:10px 0 6px}
++#site-blocking-toggle{margin:0 8px 8px 0;border-color:var(--border-strong)}
++#site-panel button{border-color:var(--border-strong);background:var(--surface-2)}
++#diagnostic-panel{left:10%;right:10%;top:130px;bottom:60px}
++#diagnostic-text{white-space:pre-wrap;overflow:auto;max-height:calc(100% - 90px);font:14px 'Noto Sans',sans-serif;color:var(--muted)}
++
++/* Address suggestions above the keyboard */
 +#keyboard-suggestions{display:flex;gap:8px;margin:0 0 10px}
 +#keyboard-suggestions[hidden]{display:none}
-+.suggestion{flex:1 1 0;min-width:0;display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:8px;row-gap:1px;align-items:center;text-align:start;padding:6px 10px;border:1px solid #536078;border-radius:8px}
++.suggestion{flex:1 1 0;min-width:0;display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:8px;row-gap:1px;align-items:center;text-align:start;padding:6px 10px;border:1px solid #536078;border-radius:8px;color:#e9edf5}
 +.suggestion .site-icon{grid-row:1/3;width:20px;height:20px}
 +.suggestion-title,.suggestion-url{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 +.suggestion-url{font-size:.8em;opacity:.7}
-+.suggestion[data-kind="bookmark"] .suggestion-title::before{content:"★ ";color:#ffd25e}
-+#site-blocking{margin:10px 0 6px}
-+#site-blocking-toggle{margin:0 8px 8px 0}
-+#content-blocking[aria-checked='true']{border-color:#5fb27a}
-+/* PS4Search: toolbar download button with a progress bar, as in Chrome and Firefox. */
-+#downloads-indicator{position:relative;gap:7px;padding:5px 10px 9px}
-+#downloads-indicator[hidden]{display:none}
-+#downloads-indicator-text{font-size:13px;color:#cfd8e8;white-space:nowrap;font-variant-numeric:tabular-nums}
-+#downloads-indicator-bar{position:absolute;left:8px;right:8px;bottom:4px;height:4px;border-radius:2px;background:#ffffff26;overflow:hidden}
-+#downloads-indicator-fill{display:block;height:100%;width:var(--progress,0%);background:#4fa3ff;border-radius:2px}
-+/* Unknown size: a steady dim bar, no animation (every chrome repaint costs CPU here). */
-+#downloads-indicator[data-state="unknown"] #downloads-indicator-fill{width:100%;background:#4fa3ff66}
-+#downloads-indicator .downloads-done{display:none}
-+#downloads-indicator[data-state="done"] .downloads-arrow{display:none}
-+#downloads-indicator[data-state="done"] .downloads-done{display:block;stroke:#5fd28a}
-+#downloads-indicator[data-state="done"] #downloads-indicator-bar,#downloads-indicator[data-state="failed"] #downloads-indicator-bar{display:none}
-+#downloads-indicator[data-state="failed"] .downloads-arrow{stroke:#ff8a6a}
++.suggestion[data-kind='bookmark'] .suggestion-title::before{content:'★ ';color:#ffd25e}
++.suggestion[data-focused='true']{background:#36435a}
++
++/* PS4Search 0.3.6: keyboard styled after the PS4's own: dark panel docked at the bottom, white text box, rounded keys, bright selected key, button hints. */#keyboard-panel{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-end;justify-content:center;padding:0 0 18px;border:0;border-radius:0;background:linear-gradient(#0000 30%,#000a);box-shadow:none}#keyboard-panel[hidden],.keyboard-input[hidden]{display:none}#keyboard-card{width:1010px;max-width:100%;max-height:100%;overflow:auto;box-sizing:border-box;padding:16px 18px 12px;background:linear-gradient(#2b2d33f2,#1b1c20f5);border:1px solid #ffffff24;border-radius:14px;box-shadow:0 10px 40px #000c,inset 0 1px 0 #ffffff1a}#keyboard-card h2{margin:0 0 8px;font-size:15px;font-weight:400;letter-spacing:.5px;color:#c9ced8}.keyboard-input{display:block;box-sizing:border-box;width:100%;height:52px;resize:none;padding:10px 14px;margin-bottom:12px;border:0;border-radius:6px;background:#f4f5f7;color:#16181d;font:21px 'Noto Sans',sans-serif;box-shadow:inset 0 1px 3px #0005}#keyboard-keys{display:flex;flex-direction:column;gap:7px}.keyboard-row{display:flex;gap:7px;margin:0}.keyboard-row .key{position:relative;flex:1 1 0;min-width:0;height:50px;min-height:0;padding:0 4px;border:0;border-radius:7px;background:linear-gradient(#4a4d55,#3b3e45);color:#f2f4f8;font:21px 'Noto Sans',sans-serif;box-shadow:0 2px 0 #15161a,inset 0 1px 0 #ffffff1f;outline:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.keyboard-row .key-special{background:linear-gradient(#34373d,#2a2c31);color:#d9dde5;font-size:17px}.keyboard-row .key-action{background:linear-gradient(#3d6fd6,#2f58b0);color:#fff}.keyboard-row .key[data-state='on']{color:#7fd0ff}.keyboard-row .key[data-state='locked']{color:#16181d;background:linear-gradient(#9bdcff,#6cbcef)}.keyboard-row .key[data-hint]::after{content:attr(data-hint);position:absolute;right:5px;bottom:2px;font-size:10px;line-height:12px;letter-spacing:.3px;color:#ffffff80}.keyboard-row .key[data-focused='true']{background:linear-gradient(#ffffff,#e4e8ee);color:#101216;outline:0;box-shadow:0 0 0 2px #8fd3ff,0 0 16px 3px #5fb8ffb3;z-index:1}.keyboard-row .key[data-focused='true']::after{color:#10121699}#keyboard-note{font-size:13px;color:#aab1bd;margin:10px 2px 0}.keyboard-help{font-size:13px;color:#aab1bd;margin:6px 2px 0}.keyboard-help span{display:inline-block;margin:0 4px 0 10px;padding:0 6px;border-radius:9px;background:#ffffff1f;color:#e6e9ef;font-size:11px;line-height:17px}.keyboard-help span:first-child{margin-left:0}
 diff --git a/gecko/orbisfox/fixtures/browser.xhtml b/gecko/orbisfox/fixtures/browser.xhtml
-index bea3dce..f019c78 100644
+index bea3dce..4699909 100644
 --- a/gecko/orbisfox/fixtures/browser.xhtml
 +++ b/gecko/orbisfox/fixtures/browser.xhtml
 @@ -1,17 +1,19 @@
@@ -5270,7 +5758,7 @@ index bea3dce..f019c78 100644
        <span class="spacer"></span>
      </div>
      <nav aria-label="Navigation">
-@@ -21,21 +23,28 @@
+@@ -21,21 +23,31 @@
        <button id="home" data-control="home" title="Home" aria-label="Home"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11l9-8 9 8M5 10v11h5v-7h4v7h5V10"/></svg></button>
        <div id="address-wrap"><button id="site-identity" data-control="site-identity" data-command="site-info" data-security="local" title="Site information" aria-label="Site information" aria-haspopup="dialog" aria-expanded="false"><svg xmlns="http://www.w3.org/2000/svg" class="icon identity-secure" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z"/></svg><svg xmlns="http://www.w3.org/2000/svg" class="icon identity-insecure" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 11V8a5 5 0 0 1 9.6-2M6 11h12v9H6zM4 4l16 16"/></svg><svg xmlns="http://www.w3.org/2000/svg" class="icon identity-local" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg><span id="security"></span></button><input id="address" data-control="address" aria-label="Address" maxlength="2048" spellcheck="false" autocomplete="off" value="" placeholder="Search or enter a website"/></div>
        <button id="bookmark-button" data-control="bookmark" data-command="bookmark" title="Bookmark this page" aria-label="Bookmark this page" aria-pressed="false"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2.8 5.8 6.4.9-4.6 4.5 1.1 6.4L12 17.6 6.3 20.6l1.1-6.4-4.6-4.5 6.4-.9Z"/></svg></button>
@@ -5282,11 +5770,16 @@ index bea3dce..f019c78 100644
 -    <section id="home-screen" aria-label="OrbisFox home">
 -      <div class="home-hero"><h1>OrbisFox</h1></div>
 +  <main id="content-deck"><div id="load-progress" hidden="hidden" aria-hidden="true"><span id="load-progress-fill"></span></div><xul:browser id="content" type="content" flex="1"/>
-+    <section id="home-screen" aria-label="PS4Search home">
-+      <div class="home-hero"><h1>PS4Search</h1></div>
++    <section id="home-screen" aria-label="PS4Search home" data-background="glow">
++      <p id="home-clock" hidden="hidden"></p>
++      <div class="home-hero"><h1><svg xmlns="http://www.w3.org/2000/svg" class="home-logo" viewBox="0 0 48 48" aria-hidden="true"><circle cx="21" cy="21" r="13"/><path d="M31 31l11 11"/></svg>PS4Search</h1></div>
++      <p id="home-private" hidden="hidden">Private tab. Pages you open here are not added to your history or restored at startup, and their cookies and site data are deleted when you close your private tabs. Downloads and bookmarks are kept.</p>
        <div class="home-search-row"><input id="home-search" data-control="home-search" maxlength="512" placeholder="Search the web or enter a website" aria-label="Search or website"/><button id="home-go" data-control="home-go" data-command="home-go">Go</button></div>
-       <h2 class="home-heading">Recently visited</h2><div id="recent-list" aria-label="Recently visited websites"></div><p id="recent-empty">Your recent websites will appear here.</p>
-       <h2 class="home-heading">Bookmarks</h2><div id="bookmark-list" aria-label="Bookmarked websites"></div>
+-      <h2 class="home-heading">Recently visited</h2><div id="recent-list" aria-label="Recently visited websites"></div><p id="recent-empty">Your recent websites will appear here.</p>
+-      <h2 class="home-heading">Bookmarks</h2><div id="bookmark-list" aria-label="Bookmarked websites"></div>
++      <p id="home-stats" hidden="hidden"></p>
++      <div id="home-recent"><h2 class="home-heading">Recently visited</h2><div id="recent-list" aria-label="Recently visited websites"></div><p id="recent-empty">Your recent websites will appear here.</p></div>
++      <h2 class="home-heading">Bookmarks</h2><div id="bookmark-list" aria-label="Bookmarked websites"></div><p id="bookmarks-hint" hidden="hidden">Bookmark a page with the star in the address bar and it will appear here.</p>
      </section>
      <section id="library-panel" hidden="hidden" aria-labelledby="library-title">
        <div class="library-heading"><h1 id="library-title">Bookmarks</h1><button data-control="library-close" data-command="page">Back to browser</button></div>
@@ -5298,17 +5791,18 @@ index bea3dce..f019c78 100644
 +      <div class="library-heading"><h1 id="tab-grid-title">All tabs</h1><button id="tab-grid-new" data-control="tab-grid-new" data-command="new-tab">New tab</button><button data-control="tab-grid-close" data-command="page">Back to browser</button></div>
 +      <p id="tab-grid-status" role="status"></p>
 +      <div id="tab-grid" role="list" aria-label="Open tabs"></div>
-+      <p class="settings-note">To keep memory low, PS4Search keeps only a few tabs loaded. Other tabs are suspended and reload when you open them; their scroll position is restored, but back/forward history is not.</p>
++      <p class="settings-note">Triangle closes the selected tab. To keep memory low, PS4Search keeps only a few tabs loaded. Other tabs are suspended and reload when you open them, at the same scroll position and with their Back and Forward pages.</p>
 +    </section>
    </main>
    <div id="find-bar" hidden="hidden" role="search" aria-label="Find in page">
      <button id="find-close" data-control="find-close" data-command="find-close" aria-label="Close find bar" title="Close · Circle / Escape"><svg xmlns="http://www.w3.org/2000/svg" class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-@@ -47,42 +56,51 @@
+@@ -47,42 +59,60 @@
    <div id="fullscreen-notice" popover="manual" role="status" hidden="hidden"></div>
    <div id="browser-footer" class="status-popup" hidden="hidden"><span id="status" role="status"></span></div><span id="focus-hint" hidden="hidden"></span>
    <section id="menu-panel" hidden="hidden" aria-label="Browser menu">
 -    <button data-control="menu-new-tab" data-command="new-tab">New Tab</button><hr/>
 +    <button data-control="menu-new-tab" data-command="new-tab">New Tab</button>
++    <button data-control="menu-private-tab" data-command="new-private-tab">New private tab</button>
 +    <button data-control="menu-tab-grid" data-command="tab-grid">All tabs (up to 20)</button><hr/>
      <button data-control="menu-home" data-command="home">Home</button>
      <button id="fullscreen-button" data-control="fullscreen" data-command="fullscreen">Fullscreen · Options to exit</button>
@@ -5328,7 +5822,15 @@ index bea3dce..f019c78 100644
    <section id="settings-panel" hidden="hidden" aria-label="Browser settings">
      <h1>Settings</h1>
      <div class="settings-tabs" role="tablist" aria-label="Settings pages"><button id="settings-general-tab" role="tab" aria-selected="true" aria-controls="settings-general" data-control="settings-general" data-command="settings-general">General</button><button id="settings-controls-tab" role="tab" aria-selected="false" aria-controls="settings-controls" data-control="settings-controls" data-command="settings-controls">Controls</button></div>
-     <div id="settings-general" role="tabpanel" aria-labelledby="settings-general-tab"><h2>Default search engine</h2>
+-    <div id="settings-general" role="tabpanel" aria-labelledby="settings-general-tab"><h2>Default search engine</h2>
++    <div id="settings-general" role="tabpanel" aria-labelledby="settings-general-tab"><h2>Appearance</h2>
++    <p class="settings-note">The colours of PS4Search itself. Websites are not changed.</p>
++    <div class="engine-options" role="group" aria-label="Theme"><button id="theme-navy" data-control="theme-navy" data-command="theme-navy" aria-pressed="true">Deep blue</button><button id="theme-black" data-control="theme-black" data-command="theme-black" aria-pressed="false">Black</button><button id="theme-graphite" data-control="theme-graphite" data-command="theme-graphite" aria-pressed="false">Graphite</button><button id="theme-light" data-control="theme-light" data-command="theme-light" aria-pressed="false">Light</button></div>
++    <div class="engine-options" role="group" aria-label="Accent colour"><button id="accent-blue" class="swatch" data-control="accent-blue" data-command="accent-blue" aria-pressed="true">Blue</button><button id="accent-orange" class="swatch" data-control="accent-orange" data-command="accent-orange" aria-pressed="false">Orange</button><button id="accent-red" class="swatch" data-control="accent-red" data-command="accent-red" aria-pressed="false">Red</button><button id="accent-green" class="swatch" data-control="accent-green" data-command="accent-green" aria-pressed="false">Green</button><button id="accent-purple" class="swatch" data-control="accent-purple" data-command="accent-purple" aria-pressed="false">Purple</button><button id="accent-pink" class="swatch" data-control="accent-pink" data-command="accent-pink" aria-pressed="false">Pink</button><button id="accent-gold" class="swatch" data-control="accent-gold" data-command="accent-gold" aria-pressed="false">Gold</button><button id="accent-teal" class="swatch" data-control="accent-teal" data-command="accent-teal" aria-pressed="false">Teal</button></div>
++    <h2>Home screen</h2>
++    <div class="engine-options" role="group" aria-label="Home background"><button id="home-bg-glow" data-control="home-bg-glow" data-command="home-bg-glow" aria-pressed="true">Glow</button><button id="home-bg-horizon" data-control="home-bg-horizon" data-command="home-bg-horizon" aria-pressed="false">Horizon</button><button id="home-bg-dots" data-control="home-bg-dots" data-command="home-bg-dots" aria-pressed="false">Dots</button><button id="home-bg-plain" data-control="home-bg-plain" data-command="home-bg-plain" aria-pressed="false">Plain</button></div>
++    <div class="diagnostics-row"><button id="home-clock-toggle" role="switch" aria-checked="true" data-control="home-clock-toggle" data-command="home-clock-toggle">Clock on Home: On</button><button id="home-recent-toggle" role="switch" aria-checked="true" data-control="home-recent-toggle" data-command="home-recent-toggle">Recently visited on Home: On</button></div>
++    <h2>Default search engine</h2>
      <div class="engine-options" role="group" aria-label="Default search engine"><button id="engine-google" data-control="engine-google" data-command="engine-google">Google</button><button id="engine-duckduckgo" data-control="engine-duckduckgo" data-command="engine-duckduckgo">DuckDuckGo</button><button id="engine-bing" data-control="engine-bing" data-command="engine-bing">Bing</button><button id="engine-wikipedia" data-control="engine-wikipedia" data-command="engine-wikipedia">Wikipedia</button><button id="engine-ecosia" data-control="engine-ecosia" data-command="engine-ecosia">Ecosia</button><button id="engine-startpage" data-control="engine-startpage" data-command="engine-startpage">Startpage</button></div>
      <p class="settings-note">Search with another engine once by starting with a keyword: @google, @ddg, @bing, @wiki, @ecosia or @startpage. Start with ? to always search.</p>
 -    <h2>Home page and startup</h2><p class="settings-note">Home page: <span id="home-page-value">OrbisFox Home</span></p><div class="engine-options"><button id="home-current" data-control="home-current" data-command="home-current">Use current page</button><button id="home-default" data-control="home-default" data-command="home-default">Use OrbisFox Home</button></div><div class="diagnostics-row"><button id="restore-session" role="switch" aria-checked="false" data-control="restore-session" data-command="restore-session">Open previous tabs at startup: Off</button></div>
@@ -5340,28 +5842,29 @@ index bea3dce..f019c78 100644
      <div class="diagnostics-row"><button id="reduced-motion" role="switch" aria-checked="false" data-control="reduced-motion" data-command="reduced-motion">Reduced motion: Off</button></div><p class="settings-note">Ask websites to reduce animations. Off by default; websites may ignore this preference or require a reload.</p>
      <h2>Default page zoom</h2><label for="default-zoom">Zoom <span id="default-zoom-label">100%</span></label><div id="default-zoom-shell" class="range-shell"><div class="range-visual" aria-hidden="true"><span class="range-fill"></span><span class="range-knob"></span></div><input id="default-zoom" data-control="default-zoom" type="range" min="50" max="200" step="10" value="100" aria-label="Default page zoom"/></div>
 -    <h2>Privacy</h2><div class="diagnostics-row"><button id="gpc-toggle" role="switch" aria-checked="false" data-control="gpc-toggle" data-command="gpc-toggle">Tell websites not to sell or share my data: Off</button></div><div class="diagnostics-row"><button id="clear-site-data" data-control="clear-site-data" data-command="clear-site-data">Clear cookies and site data…</button></div><p class="settings-note">Global Privacy Control sends a standard opt-out signal; websites decide whether to honour it. Clearing removes cookies, site storage and cached files for every website and signs you out. Pages that are loading or playing stop and may need a reload. History and bookmarks are kept.</p>
-+    <h2>Tabs and memory</h2><div class="diagnostics-row"><button id="live-tabs" data-control="live-tabs" data-command="live-tabs">Tabs kept loaded: 3 of 3</button></div><p class="settings-note">Up to 20 tabs can be open. Fewer loaded tabs use less memory; other tabs are suspended and reload when selected. When the console runs low on memory, PS4Search temporarily keeps only the current tab loaded.</p>
++    <h2>Tabs and memory</h2><div class="diagnostics-row"><button id="live-tabs" data-control="live-tabs" data-command="live-tabs">Tabs kept loaded: 2 of 3</button><button id="tab-previews-toggle" role="switch" aria-checked="true" data-control="tab-previews-toggle" data-command="tab-previews-toggle">Page previews in All tabs: On</button></div><p class="settings-note">Up to 20 tabs can be open. Fewer loaded tabs use less memory; other tabs are suspended and reload when selected. When the console runs low on memory, PS4Search temporarily keeps only the current tab loaded.</p>
 +    <h2>Website mode</h2><div class="engine-options" role="group" aria-label="Website mode"><button id="ua-default" data-control="ua-default" data-command="ua-default" aria-pressed="true">Standard</button><button id="ua-desktop" data-control="ua-desktop" data-command="ua-desktop" aria-pressed="false">Desktop sites</button><button id="ua-mobile" data-control="ua-mobile" data-command="ua-mobile" aria-pressed="false">Mobile sites (lighter)</button></div><p class="settings-note">Mobile sites are usually smaller and faster on PS4. Reload a page after changing this.</p>
 +    <h2>Updates</h2><p id="update-version" class="settings-note">Installed version: unknown</p><p id="update-status" role="status"></p><p id="update-notes" class="settings-note"></p><div class="diagnostics-row"><button id="update-check" data-control="update-check" data-command="update-check">Check for updates now</button><button id="update-install" data-control="update-install" data-command="update-install" hidden="hidden">Quit PS4Search to install</button></div><div class="engine-options" role="group" aria-label="Automatic updates"><button id="update-download" data-control="update-download" data-command="update-download" aria-pressed="true">Download automatically</button><button id="update-notify" data-control="update-notify" data-command="update-notify" aria-pressed="false">Only tell me</button><button id="update-off" data-control="update-off" data-command="update-off" aria-pressed="false">Off</button></div><p class="settings-note">PS4Search only accepts update packages signed by its developer and checks their size and SHA-256 before offering them. Updates are saved to /data/pkg and installed with GoldHEN’s Package Installer; tabs, bookmarks and settings are kept. If the installer says PS4Search is already installed, delete it from the home screen first (your profile in /data stays).</p>
-+    <h2>Privacy</h2><div class="diagnostics-row"><button id="content-blocking" role="switch" aria-checked="true" data-control="content-blocking" data-command="content-blocking">Block ads and trackers: On</button></div><p class="settings-note">Blocks requests from well-known advertising and tracking services on other websites (about 80,000, updated weekly), pop-ups that are not the link you clicked, and redirects to ad sites, so pages load faster and use less memory. Ads served by a site itself (such as YouTube’s) are not blocked. If a site does not work, turn blocking off for it in Site information (the lock in the address bar).</p><div class="diagnostics-row"><button id="gpc-toggle" role="switch" aria-checked="false" data-control="gpc-toggle" data-command="gpc-toggle">Tell websites not to sell or share my data: Off</button></div><div class="diagnostics-row"><button id="clear-site-data" data-control="clear-site-data" data-command="clear-site-data">Clear cookies and site data…</button></div><p class="settings-note">Global Privacy Control sends a standard opt-out signal; websites decide whether to honour it. Clearing removes cookies, site storage and cached files for every website and signs you out. Pages that are loading or playing stop and may need a reload. History and bookmarks are kept.</p>
++    <h2>Privacy</h2><div class="diagnostics-row"><button id="content-blocking" role="switch" aria-checked="true" data-control="content-blocking" data-command="content-blocking">Block ads and trackers: On</button></div><p id="blocker-status" class="settings-note" role="status"></p><p class="settings-note">Blocks requests from well-known advertising and tracking services on other websites (about 80,000, updated weekly), pop-ups that are not the link you clicked, and redirects to ad sites, so pages load faster and use less memory. Ads served by a site itself (such as YouTube’s) are not blocked. If a site does not work, turn blocking off for it in Site information (the lock in the address bar).</p><div class="diagnostics-row"><button id="gpc-toggle" role="switch" aria-checked="false" data-control="gpc-toggle" data-command="gpc-toggle">Tell websites not to sell or share my data: Off</button></div><div class="diagnostics-row"><button id="clear-site-data" data-control="clear-site-data" data-command="clear-site-data">Clear cookies and site data…</button></div><p class="settings-note">Global Privacy Control sends a standard opt-out signal; websites decide whether to honour it. Clearing removes cookies, site storage and cached files for every website and signs you out. Pages that are loading or playing stop and may need a reload. History and bookmarks are kept.</p>
      <h2>Diagnostics</h2><div class="diagnostics-row"><button id="diagnostics-toggle" role="switch" aria-checked="false" data-control="diagnostics-toggle" data-command="diagnostics-toggle">Save diagnostic logs: Off</button><button id="diagnostics-clear" data-control="diagnostics-clear" data-command="diagnostics-clear">Clear saved logs</button></div>
 -    <p class="settings-note">Off by default. Logs may contain visited addresses. Clearing logs turns diagnostics off and removes only OrbisFox diagnostic files; your profile, history and bookmarks are kept.</p>
 +    <p class="settings-note">Off by default. Logs may contain visited addresses. Clearing logs turns diagnostics off and removes only PS4Search diagnostic files; your profile, history and bookmarks are kept.</p>
      </div>
      <div id="settings-controls" role="tabpanel" aria-labelledby="settings-controls-tab" hidden="hidden"><h2>Controller guide</h2><p class="settings-note">Current bindings. Button remapping is planned for a later release.</p>
 -      <dl class="controls-guide"><dt>Left stick / touchpad</dt><dd>Move pointer</dd><dt>Right stick</dt><dd>Scroll page</dd><dt>Cross</dt><dd>Click / activate selected control</dd><dt>Circle</dt><dd>Close overlay or send Escape</dd><dt>Square</dt><dd>Edit address / search; delete while typing (hold to repeat)</dd><dt>Triangle</dt><dd>Reload / stop loading; space while typing</dd><dt>Options</dt><dd>Open menu / leave fullscreen</dd><dt>L1 / R1</dt><dd>Previous / next tab; move caret while typing</dd><dt>L2 / R2</dt><dd>Back / forward; R2 is Enter while typing</dd><dt>L3</dt><dd>Find in page</dd><dt>R3</dt><dd>Middle click; link to background tab, tab to close</dd><dt>D-pad</dt><dd>Navigate chrome controls, menu and keyboard keys</dd><dt>Options + Circle</dt><dd>Exit OrbisFox</dd></dl>
-+      <dl class="controls-guide"><dt>Left stick / touchpad</dt><dd>Move pointer</dd><dt>Right stick</dt><dd>Scroll page</dd><dt>Cross</dt><dd>Click / activate selected control</dd><dt>Circle</dt><dd>Close overlay or send Escape</dd><dt>Square</dt><dd>Edit address / search; delete while typing (hold to repeat)</dd><dt>Triangle</dt><dd>Reload / stop loading; space while typing</dd><dt>Options</dt><dd>Open menu / leave fullscreen</dd><dt>L1 / R1</dt><dd>Previous / next tab (Menu › All tabs shows all 20); move caret while typing</dd><dt>L2 / R2</dt><dd>Back / forward; while typing, L2 is Shift and R2 is Enter</dd><dt>L3</dt><dd>Find in page; symbols while typing</dd><dt>R3</dt><dd>Middle click; link to background tab, tab to close</dd><dt>D-pad</dt><dd>Navigate chrome controls, menu and keyboard keys</dd><dt>Options + Circle</dt><dd>Exit PS4Search</dd><dt>Fullscreen video</dt><dd>Triangle play/pause · L1 / R1 seek 10 s · Circle or Options exit</dd></dl>
++      <dl class="controls-guide"><dt>Left stick / touchpad</dt><dd>Move pointer</dd><dt>Right stick</dt><dd>Scroll page</dd><dt>Cross</dt><dd>Click / activate selected control</dd><dt>Circle</dt><dd>Close overlay or send Escape</dd><dt>Square</dt><dd>Edit address / search; delete while typing (hold to repeat)</dd><dt>Triangle</dt><dd>Reload / stop loading; space while typing; close the selected tab in All tabs</dd><dt>Options</dt><dd>Open the menu (new tab, private tab, All tabs, Downloads, Settings…) / leave fullscreen</dd><dt>L1 / R1</dt><dd>Previous / next tab (Menu › All tabs shows all 20); move caret while typing</dd><dt>L2 / R2</dt><dd>Back / forward; while typing, L2 is Shift and R2 is Enter</dd><dt>L3</dt><dd>Find in page; symbols while typing</dd><dt>R3</dt><dd>Middle click; link to background tab, tab to close</dd><dt>D-pad</dt><dd>Navigate chrome controls, menu and keyboard keys</dd><dt>Options + Circle</dt><dd>Exit PS4Search</dd><dt>Fullscreen video</dt><dd>Triangle play/pause · L1 / R1 seek 10 s · Circle or Options exit</dd></dl>
 +      <p class="settings-note">PS4Search is built on the OrbisFox PS4 port of Mozilla’s Gecko engine. It is not affiliated with Mozilla or Sony.</p>
      </div>
      <p id="settings-status" role="status">Changes are saved automatically.</p><button data-control="settings-close" data-command="page">Back to browser</button>
    </section>
    <section id="site-panel" role="dialog" hidden="hidden" aria-labelledby="site-host">
      <h2 id="site-host"></h2><p id="site-connection"></p><p id="site-issuer" class="settings-note"></p>
++    <p id="site-private" class="settings-note" hidden="hidden">Private tab: this page is not added to your history, and its cookies and site data are deleted when you close your private tabs.</p>
 +    <p id="site-blocking" class="settings-note" hidden="hidden"></p><button id="site-blocking-toggle" data-control="site-blocking-toggle" data-command="site-blocking" hidden="hidden">Turn off blocking for this site</button>
      <button data-control="site-close" data-command="page">Close</button>
    </section>
    <section id="diagnostic-panel" hidden="hidden" aria-label="Diagnostics">
-@@ -94,9 +112,10 @@
+@@ -94,9 +124,10 @@
        <h2 id="keyboard-title">Address / search</h2>
        <textarea id="keyboard-draft" class="keyboard-input" rows="2" maxlength="512" spellcheck="false" autocomplete="off" aria-label="Text to edit"></textarea>
        <input id="keyboard-password" class="keyboard-input" type="password" maxlength="512" autocomplete="off" aria-label="Password to edit" hidden="hidden"/>
@@ -5454,10 +5957,10 @@ index b141e0c..afaeba7 100644
      prefs.setIntPref("media.memory_caches_combined_limit_kb", 32 * 1024);
 diff --git a/gecko/orbisfox/fixtures/ps4search-blocker.js b/gecko/orbisfox/fixtures/ps4search-blocker.js
 new file mode 100644
-index 0000000..0b545e1
+index 0000000..edf71e3
 --- /dev/null
 +++ b/gecko/orbisfox/fixtures/ps4search-blocker.js
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,313 @@
 +/* SPDX-License-Identifier: MIT
 + * PS4Search ad and tracker blocker for privileged browser-shell code.
 + *
@@ -5678,6 +6181,8 @@ index 0000000..0b545e1
 +    return {
 +      get state() { return state; },
 +      get count() { return EXTRA.size; },
++      // When the saved list was written (ms since 1970), 0 if there is none yet.
++      get updated() { return savedAt; },
 +      tick() {
 +        try {
 +          if (state === "start") {
@@ -7044,18 +7549,19 @@ index 0000000..4cab45a
 +})(typeof globalThis !== "undefined" ? globalThis : this);
 diff --git a/gecko/orbisfox/fixtures/ps4search-tabs.js b/gecko/orbisfox/fixtures/ps4search-tabs.js
 new file mode 100644
-index 0000000..3c78c8f
+index 0000000..f64961c
 --- /dev/null
 +++ b/gecko/orbisfox/fixtures/ps4search-tabs.js
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,133 @@
 +/* SPDX-License-Identifier: MIT
 + * PS4Search tab policy. Pure state/policy only: no DOM, no Gecko objects.
 + *
 + * PS4Search lets the user keep up to MAX_TABS (20) tabs open, but at most
 + * MAX_LIVE_TABS (3) of them own a real Gecko content context at a time. The
 + * engine invariant of at most three nonremote content contexts is kept; every
-+ * other tab is *suspended*: only its address, title, zoom and scroll position
-+ * are remembered, and its document is reloaded when the tab is selected again.
++ * other tab is *suspended*: only its address, title, zoom, scroll position and
++ * back/forward list are remembered, and its document is reloaded when the tab
++ * is selected again.
 + */
 +"use strict";
 +var PS4SearchTabs = (() => {
@@ -7130,6 +7636,38 @@ index 0000000..3c78c8f
 +    return JSON.stringify(out);
 +  }
 +
++  // Back/forward list of a suspended tab: {urls, index}. Gecko's own session
++  // history dies with the content context, so the shell keeps the addresses
++  // and loads them itself when Back/Forward leave what Gecko still knows.
++  const MAX_TRAIL = 15;
++  function trail(urls, index) {
++    const list = Array.isArray(urls) ? urls : [];
++    const at = Number.isInteger(index) ? Math.max(0, Math.min(list.length - 1, index)) : list.length - 1;
++    const kept = []; let current = -1;
++    for (const [i, url] of list.entries()) {
++      if (!validURL(url)) continue;            // Home and other non-web entries are dropped
++      if (i === at) current = kept.length;
++      kept.push(url);
++    }
++    if (current < 0) return null;              // the current page itself is not a web page
++    // At most MAX_TRAIL entries: the current one, up to 4 after it, the rest before it.
++    const end = Math.min(kept.length, current + 5), start = Math.max(0, end - MAX_TRAIL);
++    return {urls: kept.slice(start, end), index: current - start};
++  }
++  // The list to keep when a tab is suspended. `previous` is the list it was
++  // resumed with (its entries before `previous.index` are older than anything
++  // Gecko knows); `native` is Gecko's history of the resumed context, whose
++  // first entry is the page `previous.index` pointed at.
++  function mergeTrail(previous, native, nativeIndex) {
++    const now = Array.isArray(native) ? native : [];
++    if (!now.length) return previous ? trail(previous.urls, previous.index) : null;
++    const at = Number.isInteger(nativeIndex) ? Math.max(0, Math.min(now.length - 1, nativeIndex)) : now.length - 1;
++    const back = previous ? previous.urls.slice(0, previous.index) : [];
++    // Forward entries of the old list are still ahead only while Gecko is on its first entry.
++    const forward = previous && at === 0 ? previous.urls.slice(previous.index + 1) : [];
++    return trail(back.concat(now.slice(0, 1), forward, now.slice(1)), back.length + at + (at > 0 ? forward.length : 0));
++  }
++
 +  function parseSession(serialized) {
 +    let records = [];
 +    try { if (typeof serialized === "string" && serialized.length <= MAX_SESSION_BYTES) records = JSON.parse(serialized); } catch (_error) {}
@@ -7144,8 +7682,8 @@ index 0000000..3c78c8f
 +    return out;
 +  }
 +
-+  return Object.freeze({MAX_TABS, MAX_LIVE_TABS, DEFAULT_LIVE_TABS, MIN_LIVE_TABS, STRIP_SLOTS, MAX_SESSION_BYTES,
-+    clampLive, victims, shrinkTo, stripWindow, serializeSession, parseSession});
++  return Object.freeze({MAX_TABS, MAX_LIVE_TABS, DEFAULT_LIVE_TABS, MIN_LIVE_TABS, STRIP_SLOTS, MAX_SESSION_BYTES, MAX_TRAIL,
++    clampLive, victims, shrinkTo, stripWindow, serializeSession, parseSession, validURL, trail, mergeTrail});
 +})();
 +if (typeof module !== "undefined") module.exports = PS4SearchTabs;
 diff --git a/gecko/orbisfox/fixtures/ps4search-update.js b/gecko/orbisfox/fixtures/ps4search-update.js
@@ -7669,6 +8207,19 @@ index f59bd33..cd0ecf6 100644
 +  return MemoryPressureEvent::None;
 +}
  } // namespace orbisfox
+diff --git a/include/orbisfox/native_chrome.h b/include/orbisfox/native_chrome.h
+index 257b690..2aed4b1 100644
+--- a/include/orbisfox/native_chrome.h
++++ b/include/orbisfox/native_chrome.h
+@@ -7,6 +7,8 @@ struct ChromeControl {int command=0,x=0,y=0,width=0,height=0;bool enabled=false;
+ struct ChromeScene {
+  bool enabled=false,fullscreen=false,web=false;char active[32]{},tabs[3][32]{};
+  ChromeControl controls[20]{};unsigned count=0,zoom=100;
++ // PS4Search: the user's accent colour for hover and tab-switch marks (scene version 3).
++ Color accent{255,172,100,255};
+ };
+ // Main supplies bounded layout/state, never DOM pointers. Worker owns local
+ // menu/hover/pressed feedback; Gecko actions remain queued for its main thread.
 diff --git a/include/orbisfox/native_keyboard.h b/include/orbisfox/native_keyboard.h
 index 2bb5c30..92567a1 100644
 --- a/include/orbisfox/native_keyboard.h
@@ -7966,10 +8517,42 @@ index 6559b68..d13891c 100644
  
  if __name__ == '__main__':
 diff --git a/src/native_chrome.cpp b/src/native_chrome.cpp
-index b6c49fa..67c9ff4 100644
+index b6c49fa..bb4d0f7 100644
 --- a/src/native_chrome.cpp
 +++ b/src/native_chrome.cpp
-@@ -113,7 +113,9 @@ uint32_t NativeChrome::input(uint32_t buttons,int x,int y){
+@@ -34,9 +34,11 @@ bool id(const char* text,size_t length){if(!length||length>=32)return false;for(
+ bool field(const char*& p,char* out,size_t capacity){const char* end=strchr(p,'|');if(!end)return false;size_t n=size_t(end-p);if(n>=capacity)return false;memcpy(out,p,n);out[n]=0;p=end+1;return true;}
+ bool integer(const char*& p,int& result,char delimiter){if(!*p)return false;char* end=nullptr;const long value=strtol(p,&end,10);if(end==p||*end!=delimiter||value<0||value>4096)return false;result=int(value);p=end+1;return true;}
+ bool contains(const ChromeControl& c,int x,int y){return x>=c.x&&x<c.x+c.width&&y>=c.y&&y<c.y+c.height;}
+-constexpr int menuX=900,menuY=105,menuWidth=365,rowHeight=42,menuRows=11,menuPadding=8,zoomRow=7;
+-constexpr const char* menuLabels[]={"New Tab","Home","Fullscreen","Bookmarks","History","Recently Closed Tabs","Find in Page","","Close Current Tab","Settings","Quit"};
+-constexpr int menuCommands[]={8,4,30,32,33,37,38,41,35,34,36};
++// PS4Search 0.4.0: All Tabs (47), Downloads (48) and New Private Tab (49) are in the
++// Options menu too; before, they were only reachable with the pointer.
++constexpr int menuX=900,menuY=105,menuWidth=365,rowHeight=42,menuRows=14,menuPadding=8,zoomRow=10;
++constexpr const char* menuLabels[]={"New Tab","New Private Tab","All Tabs","Home","Fullscreen","Bookmarks","History","Recently Closed Tabs","Downloads","Find in Page","","Close Current Tab","Settings","Quit"};
++constexpr int menuCommands[]={8,49,47,4,30,32,33,37,48,38,41,35,34,36};
+ static_assert(sizeof(menuLabels)/sizeof(*menuLabels)==menuRows&&sizeof(menuCommands)/sizeof(*menuCommands)==menuRows,"menu rows");
+ }
+ bool prepare_native_chrome_font(const char* path){
+@@ -55,10 +57,14 @@ bool prepare_native_chrome_font(const char* path){
+ bool parse_chrome_scene(const char* wire,ChromeScene& result){
+  if(!wire||strnlen(wire,4097)>4096)return false;
+  ChromeScene next{};const char* p=wire;int version=0,fullscreen=0,web=0;
+- if(!integer(p,version,'|')||(version!=1&&version!=2)||!integer(p,fullscreen,'|')||fullscreen>1||!integer(p,web,'|')||web>1)return false;
++ if(!integer(p,version,'|')||version<1||version>3||!integer(p,fullscreen,'|')||fullscreen>1||!integer(p,web,'|')||web>1)return false;
+  if(!field(p,next.active,sizeof(next.active))||!id(next.active,strlen(next.active)))return false;
+  for(auto& tab:next.tabs)if(!field(p,tab,sizeof(tab))||(*tab&&!id(tab,strlen(tab))))return false;
+- if(version==2){int zoom=0;if(!integer(p,zoom,'|')||zoom<50||zoom>200||zoom%10)return false;next.zoom=unsigned(zoom);}
++ if(version>=2){int zoom=0;if(!integer(p,zoom,'|')||zoom<50||zoom>200||zoom%10)return false;next.zoom=unsigned(zoom);}
++ if(version==3){ // Accent colour: exactly six lower-case hex digits.
++  unsigned value=0;for(int i=0;i<6;++i){const char c=p[i];if(c>='0'&&c<='9')value=value*16+unsigned(c-'0');else if(c>='a'&&c<='f')value=value*16+unsigned(c-'a'+10);else return false;}
++  if(p[6]!='|')return false;p+=7;next.accent={uint8_t(value>>16),uint8_t(value>>8),uint8_t(value),255};
++ }
+  bool active=false;for(auto& tab:next.tabs)if(*tab&&!strcmp(tab,next.active))active=true;if(!active)return false;
+  while(*p){
+   if(next.count==20)return false;
+@@ -113,7 +119,9 @@ uint32_t NativeChrome::input(uint32_t buttons,int x,int y){
    if((pressed&8192)&&hover_>=0){const auto& c=scene_.controls[hover_];if(c.command>=10&&c.command<=12){swallowMiddle_=true;activate(c.command+10);}}
    if((pressed&1)&&hover_>=0){swallowPrimary_=true;pressed_=hover_;}
    if((released&1)&&swallowPrimary_&&pressed_>=0){const int which=pressed_;pressed_=-1;if(which==hover_&&unsigned(which)<scene_.count&&scene_.controls[which].enabled)activate(scene_.controls[which].command);}
@@ -7980,6 +8563,21 @@ index b6c49fa..67c9ff4 100644
     unsigned index=0,total=0;for(auto& tab:scene_.tabs)if(*tab){if(!strcmp(tab,*desiredTab_?desiredTab_:scene_.active))index=total;++total;}
     if(total){const unsigned next=(index+((pressed&512)?total-1:1))%total;activate(10+int(next));}mask|=512|1024;
    }
+@@ -131,11 +139,11 @@ void NativeChrome::render(Surface surface){
+  // Existing Gecko pixels preserve real text/favicons. Interaction decoration
+  // and menu draw independently using immutable baked Noto pixels; no
+  // Gecko widget/DOM/font object is touched here.
+- if(!menu&&hover>=0&&unsigned(hover)<scene.count){const auto& c=scene.controls[hover];if(c.enabled){fill_rect(surface,c.x,c.y,c.width,2,{255,172,100,255});fill_rect(surface,c.x,c.y+c.height-2,c.width,2,{255,172,100,255});}}
+- if(*desired)for(unsigned i=0;i<scene.count;++i){const auto& c=scene.controls[i];if(c.command>=10&&c.command<=12&&!strcmp(scene.tabs[c.command-10],desired))fill_rect(surface,c.x,c.y+c.height-4,c.width,4,{255,150,60,255});}
++ if(!menu&&hover>=0&&unsigned(hover)<scene.count){const auto& c=scene.controls[hover];if(c.enabled){fill_rect(surface,c.x,c.y,c.width,2,scene.accent);fill_rect(surface,c.x,c.y+c.height-2,c.width,2,scene.accent);}}
++ if(*desired)for(unsigned i=0;i<scene.count;++i){const auto& c=scene.controls[i];if(c.command>=10&&c.command<=12&&!strcmp(scene.tabs[c.command-10],desired))fill_rect(surface,c.x,c.y+c.height-4,c.width,4,scene.accent);}
+  if(menu){
+   fill_rect(surface,menuX-2,menuY-2,menuWidth+4,menuRows*rowHeight+menuPadding*2+4,{64,64,76,255});fill_rect(surface,menuX,menuY,menuWidth,menuRows*rowHeight+menuPadding*2,{43,42,51,255});
+-  for(int i=0;i<menuRows;++i){int yy=menuY+menuPadding+i*rowHeight;bool selected=i==(hover>=0?hover:keyboard?int(focus):-1);if(selected)fill_rect(surface,menuX+8,yy,menuWidth-16,rowHeight-2,{66,65,77,255});if(i==1||i==9)fill_rect(surface,menuX+12,yy-2,menuWidth-24,1,{90,89,100,255});if(i==zoomRow){char zoom[12];snprintf(zoom,sizeof(zoom),"%u%%",scene.zoom);chromeText(surface,menuX+35,yy+9,"-",2,{251,251,254,255});chromeText(surface,menuX+menuWidth/2-22,yy+9,zoom,2,{251,251,254,255});chromeText(surface,menuX+menuWidth-45,yy+9,"+",2,{251,251,254,255});}else chromeText(surface,menuX+18,yy+9,menuLabels[i],2,{251,251,254,255});}
++  for(int i=0;i<menuRows;++i){int yy=menuY+menuPadding+i*rowHeight;bool selected=i==(hover>=0?hover:keyboard?int(focus):-1);if(selected)fill_rect(surface,menuX+8,yy,menuWidth-16,rowHeight-2,{66,65,77,255});if(i==3||i==12)fill_rect(surface,menuX+12,yy-2,menuWidth-24,1,{90,89,100,255});if(i==zoomRow){char zoom[12];snprintf(zoom,sizeof(zoom),"%u%%",scene.zoom);chromeText(surface,menuX+35,yy+9,"-",2,{251,251,254,255});chromeText(surface,menuX+menuWidth/2-22,yy+9,zoom,2,{251,251,254,255});chromeText(surface,menuX+menuWidth-45,yy+9,"+",2,{251,251,254,255});}else chromeText(surface,menuX+18,yy+9,menuLabels[i],2,{251,251,254,255});}
+  }
+  if(pending||*desired||overflow){fill_rect(surface,0,surface.height-32,485,32,{43,42,51,255});chromeText(surface,12,surface.height-27,overflow?"Command queue full - wait for Gecko":"Waiting for the page to respond...",2,{251,251,254,255});}
+  (void)pressed;
 diff --git a/src/ps4/native_keyboard.cpp b/src/ps4/native_keyboard.cpp
 index dc35e2c..7c3c7cb 100644
 --- a/src/ps4/native_keyboard.cpp
@@ -8221,7 +8819,7 @@ index 0ca815f..e6d7950 100644
    run({ticks:6,delayWeb:4,clearData:{failed:0},script(i,t){if(i===1)assert.equal(t.actions.clearSiteData(()=>assert.fail('must not clear before the gate')),false);}});
    // A failed load replaced by Gecko's error page keeps a readable message.
 diff --git a/tests/browser_shell_test.js b/tests/browser_shell_test.js
-index b4274eb..b5adc03 100644
+index b4274eb..9dd11e0 100644
 --- a/tests/browser_shell_test.js
 +++ b/tests/browser_shell_test.js
 @@ -30,7 +30,7 @@ for(let cycle=0;cycle<32;cycle++) {
@@ -8233,12 +8831,19 @@ index b4274eb..b5adc03 100644
    const state=new M.State();state.begin(M.LAN);assert.equal(state.busy,true);assert.equal(state.location,M.HOME);
    state.locationChanged(M.LAN);assert.equal(state.busy,true);state.stopped(0x804b0002);
    assert.equal(state.busy,false);assert.equal(state.error,"");assert.equal(state.message,"Stopped");
-@@ -104,7 +104,11 @@ for(const [typed,expected] of [['192.168.1.20:8080','http://192.168.1.20:8080'],
+@@ -104,7 +104,18 @@ for(const [typed,expected] of [['192.168.1.20:8080','http://192.168.1.20:8080'],
  let stored='';const extended=new model.Settings('{}',text=>{stored=text;});
  assert.deepEqual([extended.snapshot().homePage,extended.snapshot().restoreSession,extended.snapshot().globalPrivacyControl],['',false,false]);
  extended.update({homePage:'https://start.example/',restoreSession:true,globalPrivacyControl:true,searchEngine:'wikipedia'});
 -assert.deepEqual(JSON.parse(JSON.stringify(new model.Settings(stored).snapshot())),{searchEngine:'wikipedia',cursorSpeed:1,defaultZoom:100,colorScheme:'system',homePage:'https://start.example/',restoreSession:true,globalPrivacyControl:true,reducedMotion:false});
-+assert.deepEqual(JSON.parse(JSON.stringify(new model.Settings(stored).snapshot())),{searchEngine:'wikipedia',cursorSpeed:1,defaultZoom:100,colorScheme:'system',homePage:'https://start.example/',restoreSession:true,globalPrivacyControl:true,reducedMotion:false,liveTabs:2,userAgent:'default',autoUpdate:'download',contentBlocking:true,keyboard:'system',memoryProfile:2});
++assert.deepEqual(JSON.parse(JSON.stringify(new model.Settings(stored).snapshot())),{searchEngine:'wikipedia',cursorSpeed:1,defaultZoom:100,colorScheme:'system',homePage:'https://start.example/',restoreSession:true,globalPrivacyControl:true,reducedMotion:false,liveTabs:2,userAgent:'default',autoUpdate:'download',contentBlocking:true,keyboard:'system',memoryProfile:2,theme:'navy',accent:'blue',homeBackground:'glow',homeClock:true,homeRecent:true,tabPreviews:true});
++// PS4Search 0.4.0 personalization: only known themes, accents and Home options are stored.
++{const s=new model.Settings('{}');s.update({theme:'light',accent:'pink',homeBackground:'dots',homeClock:false,homeRecent:false});
++ const v=s.snapshot();assert.equal(v.theme,'light');assert.equal(v.accent,'pink');assert.equal(v.homeBackground,'dots');assert.equal(v.homeClock,false);assert.equal(v.homeRecent,false);
++ const again=new model.Settings(JSON.stringify(s.snapshot())).snapshot();assert.equal(again.theme,'light');assert.equal(again.accent,'pink');
++ for(const bad of [{theme:'neon'},{accent:'#ff0000'},{accent:'constructor'},{homeBackground:'url(x)'},{homeClock:'yes'},{homeRecent:1},{tabPreviews:'on'}])assert.throws(()=>s.update(bad),/Invalid browser settings/);
++ assert.equal(new model.Settings(JSON.stringify({theme:'neon'})).snapshot().theme,'navy','a damaged theme falls back to the default');
++ for(const hex of Object.values(model.ACCENTS))assert.match(hex,/^#[0-9a-f]{6}$/);}
 +// PS4Search 0.3.7: older saved settings move from three loaded tabs to two once; a later choice of three stays.
 +assert.equal(new model.Settings(JSON.stringify({searchEngine:'google',cursorSpeed:1,liveTabs:3})).snapshot().liveTabs,2);
 +assert.equal(new model.Settings(JSON.stringify({searchEngine:'google',cursorSpeed:1,liveTabs:3,memoryProfile:2})).snapshot().liveTabs,3);
@@ -8246,7 +8851,7 @@ index b4274eb..b5adc03 100644
  for(const changes of [{homePage:'javascript:alert(1)'},{homePage:'https://user:pw@x.example/'},{homePage:'example.com'},{homePage:'https://'+'a'.repeat(1100)+'.example/'},{restoreSession:1},{globalPrivacyControl:'yes'}])
    assert.throws(()=>extended.update(changes),JSON.stringify(changes));
  assert.equal(extended.snapshot().homePage,'https://start.example/');
-@@ -117,7 +121,7 @@ for(let n=0;n<14;++n)closed.push('https://closed.example/'+n,'Closed '+n,n+1);cl
+@@ -117,7 +128,7 @@ for(let n=0;n<14;++n)closed.push('https://closed.example/'+n,'Closed '+n,n+1);cl
  assert.equal(closed.snapshot().length,model.MAX_CLOSED_TABS);assert.equal(closed.peek().title,'Again');assert.equal(closed.peek(1).url,'https://closed.example/13');
  assert(closed.remove(0));assert.equal(closed.peek().url,'https://closed.example/13');assert.equal(closed.remove(99),false);assert.equal(closed.peek(42),null);
  // Session restore keeps at most three distinct, valid web tabs.
@@ -8256,7 +8861,7 @@ index b4274eb..b5adc03 100644
  console.log('Browser shell features: address/search heuristics, @keywords, home page/session/GPC settings, history delete, closed tabs, friendly load errors');
  
 diff --git a/tests/browser_shell_ui_test.js b/tests/browser_shell_ui_test.js
-index 3a15807..f00a25a 100644
+index 3a15807..19f24a3 100644
 --- a/tests/browser_shell_ui_test.js
 +++ b/tests/browser_shell_ui_test.js
 @@ -38,6 +38,10 @@ for(let cycle=0;cycle<32;++cycle){
@@ -8313,6 +8918,18 @@ index 3a15807..f00a25a 100644
    key('Clear');$('keyboard-draft').focus();physical('Tab');physical('Enter');assert.equal($('keyboard-draft').value,'1');
    type('home');ui.control('forward');assert(!ui.isEditing());assert(ui.canScroll());assert(calls.some(c=>c[0]==='navigate'&&c[1]==='home'));
    assert.equal($('keyboard-draft').value,'');assert.deepEqual(calls.filter(c=>c[0]==='keyboard-active').slice(-2),[['keyboard-active',true],['keyboard-active',false]]);
+@@ -200,7 +208,10 @@ for(let cycle=0;cycle<32;++cycle){
+   $('find-next').click();$('find-previous').click();assert(calls.some(c=>c[0]==='find'&&c[1]==='fox'&&c[2]===true));assert.equal($('find-status').textContent,'Match found');
+   $('find-text').value='missing';for(const input of $('find-text').events.input)input();assert.equal($('find-status').textContent,'No match found');
+   ui.control('cancel');assert($('find-bar').hidden);const escapeBefore=calls.filter(c=>c[0]==='escape').length;ui.control('cancel');assert.equal(calls.filter(c=>c[0]==='escape').length,escapeBefore+1);
+-  assert(ui.nativeCommand('41:'));assert(calls.some(c=>c[0]==='zoom'&&c[1]===0));assert(!ui.nativeCommand('47:'));
++  assert(ui.nativeCommand('41:'));assert(calls.some(c=>c[0]==='zoom'&&c[1]===0));assert(!ui.nativeCommand('50:'));
++  // PS4Search: the native Options menu also opens All tabs (47), Downloads (48) and a private tab (49).
++  assert(ui.nativeCommand('47:'));assert(!$('tab-grid-panel').hidden);ui.control('cancel');assert($('tab-grid-panel').hidden);
++  assert(ui.nativeCommand('48:'));assert(!$('library-panel').hidden);assert.equal($('library-title').textContent,'Downloads');ui.control('cancel');
+   assert(ui.nativeCommand('37:'));assert(!$('library-panel').hidden);assert.equal($('library-title').textContent,'Recently closed tabs');ui.control('cancel');
+   ui.setContentFullscreen(true,'https://video.example');assert.equal(document.body.getAttribute('data-fullscreen'),'true');assert.equal($('browser-header').hidden,true);assert.equal($('fullscreen-notice').hidden,false);assert($('fullscreen-notice').textContent.includes('https://video.example'));
+   ui.control('menu');assert.equal(document.body.getAttribute('data-fullscreen'),'false');assert(calls.some(call=>call[0]==='exit-content-fullscreen'));
 diff --git a/tests/console_workflow_test.py b/tests/console_workflow_test.py
 index 3b71ee5..948feb4 100644
 --- a/tests/console_workflow_test.py
@@ -8489,10 +9106,49 @@ index f7837e6..9a1bccb 100644
                  self.assertIn('cachePath = "/data/orbisfox/'+cache+'"',actual)
                  self.assertEqual(actual.count('profilePath = '),1)
 diff --git a/tests/native_chrome_test.py b/tests/native_chrome_test.py
-index a584cfb..59d36c2 100644
+index a584cfb..f943e2a 100644
 --- a/tests/native_chrome_test.py
 +++ b/tests/native_chrome_test.py
-@@ -66,6 +66,12 @@ int main(){
+@@ -7,6 +7,7 @@ class NativeChromeTest(unittest.TestCase):
+ #include "orbisfox/browser_controls.h"
+ #include <cassert>
+ #include <cstring>
++#include <utility>
+ #include <vector>
+ using namespace orbisfox;
+ int main(){
+@@ -15,6 +16,10 @@ int main(){
+  assert(parse_chrome_scene(wire,scene));assert(scene.count==4&&scene.web);
+  assert(parse_chrome_scene("2|0|1|content|content|||110|1,0,45,50,30,1;",other)&&other.zoom==110);
+  assert(!parse_chrome_scene("2|0|1|content|content|||111|",other));
++ // PS4Search scene version 3 carries the accent colour; older versions keep the default.
++ assert(other.accent.r==255&&other.accent.g==172&&other.accent.b==100);
++ assert(parse_chrome_scene("3|0|1|content|content|||100|4fa3ff|1,0,45,50,30,1;",other)&&other.accent.r==0x4f&&other.accent.g==0xa3&&other.accent.b==0xff&&other.count==1);
++ for(const char* invalid:{"3|0|1|content|content|||100|4FA3FF|","3|0|1|content|content|||100|4fa3f|","3|0|1|content|content|||100|4fa3ff0|","3|0|1|content|content|||100|","4|0|1|content|content|||100|4fa3ff|"})assert(!parse_chrome_scene(invalid,other));
+  for(const char* invalid:{"", "1|0|1|missing|content|||", "1|0|1|content|content|||1,0,0,1281,30,1;", "1|0|1|content|content|||1,0,0,30,105,1;", "1|0|1|content|content|||13,0,0,30,30,1;"})assert(!parse_chrome_scene(invalid,other));
+  assert(parse_chrome_scene("2|0|1|content|content|||100|9,250,60,40,36,1;",other)&&other.controls[0].command==9); // Site identity.
+  NativeChrome chrome;chrome.update(scene);char out[48]{};
+@@ -25,12 +30,16 @@ int main(){
+  // Menu opens, responds, and paints with no Gecko callbacks or new page frame.
+  chrome.input(8,950,350);chrome.input(0,950,350);assert(chrome.modal());
+  std::vector<uint8_t> pixels(1280*720*4);Surface surface{pixels.data(),1280,720,1280*4};chrome.render(surface);assert(pixels[(110*1280+905)*4]==43);
+- chrome.input(1,950,113+9*42+10);chrome.input(0,950,113+9*42+10);assert(chrome.take(out,sizeof(out)));assert(!strcmp(out,"34:"));
++ chrome.input(1,950,113+12*42+10);chrome.input(0,950,113+12*42+10);assert(chrome.take(out,sizeof(out)));assert(!strcmp(out,"34:"));
++ // PS4Search rows: New Private Tab, All Tabs and Downloads.
++ for(const auto& [row,wire]:std::vector<std::pair<int,const char*>>{{1,"49:"},{2,"47:"},{8,"48:"},{13,"36:"}}){
++  chrome.input(8,950,350);chrome.input(0,950,350);assert(chrome.modal());chrome.input(1,950,113+row*42+10);chrome.input(0,950,113+row*42+10);
++  assert(chrome.take(out,sizeof(out)));assert(!strcmp(out,wire));assert(!chrome.modal());}
+  // Recently closed tabs row.
+- chrome.input(8,950,350);chrome.input(0,950,350);chrome.input(1,950,113+5*42+10);chrome.input(0,950,113+5*42+10);assert(chrome.take(out,sizeof(out)));assert(!strcmp(out,"37:"));
++ chrome.input(8,950,350);chrome.input(0,950,350);chrome.input(1,950,113+7*42+10);chrome.input(0,950,113+7*42+10);assert(chrome.take(out,sizeof(out)));assert(!strcmp(out,"37:"));
+  // Zoom left/right keeps menu open; keyboard Cross resets; outside click closes and is swallowed.
+  chrome.input(8,950,120);chrome.input(0,950,120);
+- for(int i=0;i<7;++i){chrome.input(256,950,120);chrome.input(0,950,120);}
++ for(int i=0;i<10;++i){chrome.input(256,950,120);chrome.input(0,950,120);}
+  chrome.input(32,950,120);chrome.input(0,950,120);assert(chrome.take(out,sizeof(out))&&!strcmp(out,"39:"));
+  chrome.input(64,950,120);chrome.input(0,950,120);assert(chrome.take(out,sizeof(out))&&!strcmp(out,"40:"));
+  chrome.input(1,950,120);chrome.input(0,950,120);assert(chrome.take(out,sizeof(out))&&!strcmp(out,"41:"));
+@@ -66,6 +75,12 @@ int main(){
   assert(chrome.take(out,sizeof(out))&&!strcmp(out,"8:"));assert(!chrome.modal());
   // Full bounded queue: reject further commands, never overwrite accepted work.
   for(int i=0;i<20;++i){chrome.input(1024,800,500);chrome.input(0,800,500);}int n=0;while(chrome.take(out,sizeof(out)))++n;assert(n==16);

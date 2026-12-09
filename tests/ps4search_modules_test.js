@@ -297,6 +297,35 @@ test("suggestions: host prefixes rank first, bookmarks before history, bounded",
   assert.deepEqual(suggest("x", [{url: "javascript:alert(1)", title: "x"}], [{url: "file:///etc/x", title: "x"}]), [], "only web addresses");
 });
 
+// ---- PS4Search 0.4.0 ----
+test("tabs: the back/forward list kept for a suspended tab", () => {
+  const a = "https://a.example/", b = "https://b.example/", c = "https://c.example/", d = "https://d.example/";
+  same(Tabs.trail([a, b, c], 1), {urls: [a, b, c], index: 1});
+  same(Tabs.trail(["chrome://orbisfox/content/home", a, "about:blank", b], 3), {urls: [a, b], index: 1}, "only web pages are kept");
+  assert.equal(Tabs.trail(["about:blank"], 0), null); assert.equal(Tabs.trail([], 0), null); assert.equal(Tabs.trail(null, 0), null);
+  same(Tabs.trail([a, b], 9), {urls: [a, b], index: 1}, "an index out of range is clamped");
+  const long = Tabs.trail(Array.from({length: 40}, (_, i) => "https://s" + i + ".example/"), 30);
+  assert.equal(long.urls.length, Tabs.MAX_TRAIL); assert.equal(long.urls[long.index], "https://s30.example/"); assert.equal(long.urls.at(-1), "https://s34.example/");
+  // First suspension: Gecko's list as it is.
+  same(Tabs.mergeTrail(null, [a, b], 1), {urls: [a, b], index: 1});
+  // Resumed on b (a behind, c ahead), then went on to d: c is no longer ahead.
+  same(Tabs.mergeTrail({urls: [a, b, c], index: 1}, [b, d], 1), {urls: [a, b, d], index: 2});
+  // Resumed on b and stayed: c is still ahead.
+  same(Tabs.mergeTrail({urls: [a, b, c], index: 1}, [b], 0), {urls: [a, b, c], index: 1});
+  // Resumed on b, opened d, went back to b: d is ahead in Gecko, after the kept c.
+  same(Tabs.mergeTrail({urls: [a, b, c], index: 1}, [b, d], 0), {urls: [a, b, c, d], index: 1});
+  same(Tabs.mergeTrail({urls: [a, b], index: 1}, [], -1), {urls: [a, b], index: 1}, "nothing readable from Gecko keeps the old list");
+  assert.equal(Tabs.mergeTrail(null, [], 0), null);
+});
+
+test("blocker: the list loader says when its saved copy was written", () => {
+  const empty = Blocker.listLoader({io: {read: () => null, write() {}, fetch: () => new Promise(() => {})}, now: () => 9000, online: () => false});
+  empty.tick(); assert.equal(empty.updated, 0, "no saved list yet");
+  const saved = Blocker.listLoader({io: {read: () => ({text: "0.0.0.0 one.example", time: 5000}), write() {}, fetch: () => new Promise(() => {})}, now: () => 9000, online: () => false});
+  saved.tick(); assert.equal(saved.updated, 5000);
+  Blocker.clearHosts();
+});
+
 (async () => {
   for (const [name, body] of tests) { await body(); ++passed; console.log("ok - " + name); }
   console.log(passed + " PS4Search module tests passed");

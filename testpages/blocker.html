@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Ad and tracker blocker</title><link rel="stylesheet" href="style.css"><script src="report.js"></script></head>
+<body>
+<h1>Ad and tracker blocker</h1>
+<p><a href="index.html">&larr; Back</a></p>
+<p id="summary"></p>
+<p class="note">This page asks for scripts from well-known advertising and tracking services and
+from ordinary sites. With blocking on, every advertising row must say <b>blocked</b> and every
+ordinary row <b>loaded</b>. Then open Site information (the lock in the address bar): it should
+show the same number of blocked requests, and Settings › Privacy should show the totals going up.
+To see the difference, turn blocking off for this site in Site information: the page reloads and
+the advertising rows then say loaded (shown as INFO).</p>
+<p><button id="again">Run again</button></p>
+<script>
+// Requests go out with no-cors: the answer cannot be read, only whether it arrived.
+// A cancelled request (the blocker) rejects at once; a reachable host resolves.
+const ADS = [
+  ["Google AdSense", "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"],
+  ["Google Ad Manager (DoubleClick)", "https://securepubads.g.doubleclick.net/tag/js/gpt.js"],
+  ["Google Tag Manager", "https://www.googletagmanager.com/gtag/js?id=G-PS4SEARCH"],
+  ["Google Analytics", "https://www.google-analytics.com/analytics.js"],
+  ["Facebook Pixel", "https://connect.facebook.net/en_US/fbevents.js"],
+  ["Hotjar", "https://static.hotjar.com/c/hotjar-0.js"],
+  ["Taboola", "https://cdn.taboola.com/libtrc/loader.js"],
+  ["Outbrain", "https://widgets.outbrain.com/outbrain.js"],
+  ["Amazon Ads", "https://c.amazon-adsystem.com/aax2/apstag.js"],
+  ["Criteo", "https://static.criteo.net/js/ld/ld.js"],
+];
+const ORDINARY = [
+  ["This site (first party)", "style.css"],
+  ["jsDelivr CDN", "https://cdn.jsdelivr.net/npm/hls.js@1/package.json"],
+  ["Wikipedia", "https://www.wikipedia.org/static/favicon/wikipedia.ico"],
+  ["Wikimedia images", "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a9/Example.jpg/120px-Example.jpg"],
+];
+const reach = (url, ms = 12000) => new Promise(resolve => {
+  const started = performance.now(), timer = setTimeout(() => resolve({state: "timeout", ms}), ms);
+  fetch(url, {mode: "no-cors", cache: "no-store", credentials: "omit"})
+    .then(() => { clearTimeout(timer); resolve({state: "loaded", ms: Math.round(performance.now() - started)}); },
+          () => { clearTimeout(timer); resolve({state: "blocked", ms: Math.round(performance.now() - started)}); });
+});
+async function run() {
+  const ordinary = await Promise.all(ORDINARY.map(([, url]) => reach(url)));
+  const online = ordinary.some((result, index) => index > 0 && result.state === "loaded");
+  for (const [index, [name]] of ORDINARY.entries()) {
+    const result = ordinary[index];
+    report("Ordinary: " + name, result.state === "loaded" ? "PASS" : index === 0 || online ? "FAIL" : "INFO",
+      result.state === "loaded" ? "loaded in " + result.ms + " ms" : result.state === "timeout" ? "no answer (is the PS4 online?)" : "did not load: an ordinary site must never be blocked");
+  }
+  if (!online) report("Internet", "INFO", "No outside site answered, so the advertising rows below prove nothing. Check the connection and run again.");
+  const ads = await Promise.all(ADS.map(([, url]) => reach(url)));
+  let blocked = 0;
+  for (const [index, [name, url]] of ADS.entries()) {
+    const result = ads[index]; if (result.state === "blocked") ++blocked;
+    report("Advertising: " + name, online && result.state === "blocked" ? "PASS" : "INFO",
+      result.state === "blocked" ? "blocked after " + result.ms + " ms (" + new URL(url).hostname + ")"
+        : result.state === "loaded" ? "LOADED: not blocked (" + new URL(url).hostname + ")" : "no answer");
+  }
+  report("Blocker verdict", !online ? "INFO" : blocked === ADS.length ? "PASS" : "FAIL",
+    !online ? "offline" : blocked === ADS.length ? "all " + ADS.length + " advertising and tracking requests were blocked"
+      : blocked === 0 ? "nothing was blocked: blocking is off (Settings › Privacy, or for this site in Site information), or it is not working"
+      : blocked + " of " + ADS.length + " blocked");
+}
+document.getElementById("again").addEventListener("click", () => location.reload());
+run();
+</script>
+</body>
+</html>

@@ -355,4 +355,97 @@ test("downloads: an empty list says how to download; status messages stay visibl
   assert(!t.$("browser-footer").hidden); assert.match(t.$("status").textContent, /Downloading store.pkg/);
 });
 
+// ---- PS4Search 0.4.0 ----
+const openSettings = t => { t.ui.control("menu"); t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "settings").click(); };
+const home = t => { const model = {}; vm.runInContext(read("browser-shell-model.js"), vm.createContext(model)); return model.OrbisFoxShellModel.HOME; };
+
+test("appearance: theme, accent and Home background are saved, applied and sent to the native toolbar", () => {
+  const t = shell(); t.update(home(t));
+  const root = t.document.documentElement || t.document.body;
+  assert.equal(root.getAttribute("data-theme"), "navy"); assert.equal(root.getAttribute("data-accent"), "blue");
+  assert.equal(t.$("home-screen").getAttribute("data-background"), "glow");
+  openSettings(t);
+  assert.equal(t.$("theme-navy").getAttribute("aria-pressed"), "true"); assert.equal(t.$("accent-blue").getAttribute("aria-pressed"), "true");
+  t.$("theme-light").click(); t.$("accent-pink").click(); t.$("home-bg-dots").click();
+  assert.equal(JSON.stringify(t.calls.filter(c => c[0] === "save").map(c => c[1])), JSON.stringify([{theme: "light"}, {accent: "pink"}, {homeBackground: "dots"}]));
+  assert.equal(root.getAttribute("data-theme"), "light"); assert.equal(root.getAttribute("data-accent"), "pink");
+  assert.equal(t.$("home-screen").getAttribute("data-background"), "dots");
+  assert.equal(t.$("theme-light").getAttribute("aria-pressed"), "true"); assert.equal(t.$("theme-navy").getAttribute("aria-pressed"), "false");
+  assert.equal(t.$("accent-pink").getAttribute("aria-pressed"), "true"); assert.equal(t.$("home-bg-dots").getAttribute("aria-pressed"), "true");
+  t.ui.control("cancel");
+  t.ui.renderTabs([{id: "content", title: "Page", location: "https://news.example/", busy: false, suspended: false, private: false, favicon: null}], "content");
+  const scene = t.ui.nativeChromeScene();
+  assert.match(scene, /^3\|0\|1\|/, "scene version 3"); assert.equal(scene.split("|")[8], "ff7ac3", "the accent colour for native hover marks");
+  // Every theme and accent the model allows has a button and a stylesheet rule.
+  const model = {}; vm.runInContext(read("browser-shell-model.js"), vm.createContext(model)); const css = read("browser.css");
+  for (const theme of Object.keys(model.OrbisFoxShellModel.THEMES)) { assert(t.$("theme-" + theme), theme); if (theme !== "navy") assert(css.includes(":root[data-theme='" + theme + "']"), theme); }
+  for (const [accent, hex] of Object.entries(model.OrbisFoxShellModel.ACCENTS)) {
+    assert(t.$("accent-" + accent), accent); assert(css.includes("#accent-" + accent + "{--swatch:" + hex + "}"), accent + " swatch");
+    if (accent !== "blue") assert(css.includes(":root[data-accent='" + accent + "']{--accent:" + hex + "}"), accent + " rule");
+  }
+  for (const background of Object.keys(model.OrbisFoxShellModel.HOME_BACKGROUNDS)) assert(t.$("home-bg-" + background), background);
+  assert(!/animation|transition/.test(css.replace(/\/\*[^]*?\*\//g, "")), "no animations: chrome repaints are drawn in software");
+});
+
+test("home: clock, recently visited and the blocked total follow the settings", () => {
+  const t = shell({blockerStatus: () => ({available: true, enabled: true, bundled: 250, downloaded: 87000, updated: Date.now() - 2 * 86400000, loading: false, session: 12, total: 3456})});
+  t.update(home(t));
+  assert(!t.$("home-clock").hidden); assert.match(t.$("home-clock").textContent, /\d/);
+  assert(!t.$("home-recent").hidden); assert(t.$("home-private").hidden);
+  assert(!t.$("home-stats").hidden); assert.equal(t.$("home-stats").textContent, "3,456 ad and tracker requests blocked so far");
+  assert(!t.$("bookmarks-hint").hidden, "an empty bookmark list says how to add one");
+  openSettings(t);
+  assert.equal(t.$("blocker-status").textContent, "Block list: 87,250 advertising, tracking and malware sites (250 built in, 87,000 from the public list, updated 2 days ago). Blocked since PS4Search started: 12. In total: 3,456.");
+  assert.equal(t.$("home-clock-toggle").getAttribute("aria-checked"), "true");
+  assert.equal(t.$("tab-previews-toggle").textContent, "Page previews in All tabs: On"); t.$("tab-previews-toggle").click();
+  assert.equal(t.settings.tabPreviews, false); assert.equal(t.$("tab-previews-toggle").textContent, "Page previews in All tabs: Off");
+  t.$("home-clock-toggle").click(); t.$("home-recent-toggle").click();
+  assert.equal(t.$("home-clock-toggle").textContent, "Clock on Home: Off"); assert.equal(t.$("home-recent-toggle").getAttribute("aria-checked"), "false");
+  t.ui.control("cancel"); t.update(home(t));
+  assert(t.$("home-clock").hidden); assert(t.$("home-recent").hidden);
+  // A private tab says so on Home and in Site information.
+  t.update(home(t), {}, {private: true}); assert(!t.$("home-private").hidden);
+  t.update("https://news.example/", {}, {private: true}); t.$("site-identity").click(); assert(!t.$("site-private").hidden);
+  t.ui.control("cancel"); t.update("https://news.example/"); t.$("site-identity").click(); assert(t.$("site-private").hidden);
+});
+
+test("blocker status: built-in list only, loading, off and unavailable", () => {
+  const status = extra => { const t = shell({blockerStatus: () => ({available: true, enabled: true, bundled: 250, downloaded: 0, updated: 0, loading: false, session: 0, total: 0, ...extra})});
+    t.update(home(t)); openSettings(t); return {text: t.$("blocker-status").textContent, t}; };
+  assert.match(status({}).text, /^Block list: 250 advertising, tracking and malware sites built in\. The public list .* downloads once web browsing is ready\. Blocked since PS4Search started: 0\. In total: 0\.$/);
+  assert.match(status({loading: true}).text, /the public list is loading/);
+  assert.match(status({enabled: false}).text, /^Blocking is off\. Block list: 250 /);
+  assert.equal(status({available: false}).text, "The ad and tracker blocker is not available in this build.");
+  assert(status({}).t.$("home-stats").hidden, "nothing blocked yet: no line on Home");
+});
+
+test("all tabs: previews and private marks are shown; Triangle closes the selected tab", () => {
+  let list = [
+    {id: "content", title: "News", location: "https://news.example/", live: true, active: true, playing: false, private: false, thumbnail: "data:image/jpeg;base64,AAAA"},
+    {id: "content-2", title: "Secret", location: "https://secret.example/", live: false, active: false, playing: false, private: true, thumbnail: ""},
+    {id: "content-3", title: "Video", location: "https://video.example/", live: true, active: false, playing: true, private: false, thumbnail: ""}];
+  const closed = [], captured = [];
+  const t = shell({tabList: () => list, thumbnailRevision: () => 1, captureActiveThumbnail: () => { captured.push(1); return true; },
+    closeTab: id => { closed.push(id); list = list.filter(tab => tab.id !== id); return true; }, selectTab: () => true,
+    newPrivateTab: () => { closed.push("private-tab-opened"); return true; }});
+  t.update("https://news.example/");
+  assert(t.ui.nativeCommand("47:"), "All Tabs from the native Options menu"); assert(!t.$("tab-grid-panel").hidden); assert.equal(captured.length, 1, "the current page is captured when the grid opens");
+  const cards = t.$("tab-grid").children; assert.equal(cards.length, 3);
+  const picture = cards[0].descendants().find(e => e.className === "tab-thumb"); assert(picture); assert.equal(picture.getAttribute("src"), "data:image/jpeg;base64,AAAA");
+  assert(cards[1].descendants().some(e => e.className === "tab-thumb-empty" && e.textContent === "secret.example"), "no preview: the site name");
+  assert.equal(cards[1].descendants().find(e => e.className === "tab-card-state").textContent, "Private · Suspended");
+  assert.equal(cards[2].descendants().find(e => e.className === "tab-card-state").textContent, "Playing");
+  // Triangle with the second card selected closes that tab only.
+  const second = cards[1].children[0]; t.ui.control("down");
+  for (let i = 0; i < 12 && !second.dataset.focused; ++i) t.ui.control("right");
+  assert(second.dataset.focused, "the second card can be selected with the D-pad");
+  t.ui.control("reload"); assert.deepEqual(closed, ["content-2"]); assert.equal(t.$("tab-grid").children.length, 2);
+  assert(!t.calls.some(c => c[0] === "reload"), "Triangle does not reload the page behind the grid");
+  t.ui.control("cancel");
+  // New private tab: from the pointer menu and from the native Options menu.
+  t.ui.control("menu"); const item = t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "new-private-tab"); assert(item, "menu item exists"); item.click();
+  assert(t.ui.nativeCommand("49:")); assert.deepEqual(closed.slice(1), ["private-tab-opened", "private-tab-opened"]);
+  assert(t.ui.nativeCommand("48:")); assert.equal(t.$("library-title").textContent, "Downloads");
+});
+
 console.log(passed + " PS4Search chrome UI tests passed");

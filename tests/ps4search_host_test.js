@@ -9,7 +9,10 @@ const HOME = "file:///app0/assets/offline.html";
 
 // Most tests exercise the three-tab ceiling, chosen explicitly in Settings (the default is two).
 const THREE_LIVE = JSON.stringify({searchEngine: "google", cursorSpeed: 1, liveTabs: 3, memoryProfile: 2});
-function harness({settings = THREE_LIVE, session = "[]", steps, updateIO = null, downloadIO = null, components = null, hostExtras = {}, extraCc = {}}) {
+// history: the fake Gecko keeps a real back/forward list per content context.
+// thumbnail: what the UI's page capture returns. containers: false makes Gecko ignore the private container.
+function harness({settings = THREE_LIVE, session = "[]", steps, updateIO = null, downloadIO = null, components = null, hostExtras = {}, extraCc = {},
+  history = false, thumbnail = null, containers = true, initialPrefs = {}}) {
   const calls = [], elements = new Map(), observers = {};
   let tick, actions, selected = "content", maxLive = 0, sessionPrefs = session, settingsPrefs = settings;
   const updates = [];
@@ -19,11 +22,20 @@ function harness({settings = THREE_LIVE, session = "[]", steps, updateIO = null,
     nsIWebNavigation: {STOP_ALL: 1, LOAD_FLAGS_NONE: 0}, nsIContentPolicy: {TYPE_DOCUMENT: 6}, nsIHttpChannel: "nsIHttpChannel",
     nsIBrowserDOMWindow: {OPEN_CURRENTWINDOW: 1, OPEN_NEWTAB: 3, OPEN_PRINT_BROWSER: 4, OPEN_NEWTAB_BACKGROUND: 5, OPEN_NEWTAB_FOREGROUND: 6, OPEN_NO_REFERRER: 8}};
   const uri = spec => ({spec, scheme: spec.split(":")[0], host: /^https?:/.test(spec) ? new URL(spec).hostname : "", userPass: ""});
-  function element(id) {
+  function element(id, context = 0) {
     const win = {scrollX: 0, scrollY: 0, scrollTo(x, y) { this.scrollX = x; this.scrollY = y; calls.push(["scroll", id, x, y]); }};
-    const nav = {document: {documentURI: "about:blank"}, canGoBack: false, canGoForward: false,
-      loadURI(target) {
+    const entries = [], at = {index: -1};
+    const nav = {document: {documentURI: "about:blank"}, get canGoBack() { return history && at.index > 0; }, get canGoForward() { return history && at.index < entries.length - 1; },
+      sessionHistory: history ? {legacySHistory: {get count() { return entries.length; }, get index() { return at.index; }, getEntryAtIndex: i => ({URI: {spec: entries[i]}})}} : null,
+      goBack() { calls.push(["go-back", id]); --at.index; this.show({spec: entries[at.index]}); },
+      goForward() { calls.push(["go-forward", id]); ++at.index; this.show({spec: entries[at.index]}); },
+      loadURI(target, options = {}) {
         calls.push(["load", id, target.spec]);
+        if ((options.loadFlags || 0) & 0x40 && at.index >= 0) entries[at.index] = target.spec;      // LOAD_FLAGS_REPLACE_HISTORY
+        else { entries.length = at.index + 1; entries.push(target.spec); at.index = entries.length - 1; }
+        this.show(target);
+      },
+      show(target) {
         this.document = {documentURI: target.spec, nodePrincipal: {isSystemPrincipal: false}, title: "Title " + target.spec,
           defaultView: {wrappedJSObject: {orbisfoxFixture: {ok: true, passed: 8}}}, querySelectorAll: () => this.media || []};
         this.listener.onLocationChange({DOMWindow: win}, null, target);
@@ -32,7 +44,8 @@ function harness({settings = THREE_LIVE, session = "[]", steps, updateIO = null,
       },
       stop() { calls.push(["stop", id]); }, reload() { calls.push(["reload", id]); this.loadURI({spec: this.document.documentURI}); }};
     const progress = {addProgressListener(l) { nav.listener = l; }, removeProgressListener() { calls.push(["remove-listener", id]); }};
-    const e = {id, nav, contentWindow: win, docShell: {QueryInterface: iface => iface === Ci.nsIWebProgress ? progress : nav},
+    const e = {id, nav, contentWindow: win, context,
+      docShell: {QueryInterface: iface => iface === Ci.nsIWebProgress ? progress : nav, getOriginAttributes: () => ({userContextId: containers ? context : 0})},
       frameLoader: {browsingContext: {isContent: true, useRemoteTabs: false, useRemoteSubframes: false}},
       getAttribute: name => name === "type" ? "content" : null, hasAttribute: () => false, addEventListener() {}};
     elements.set(id, e); maxLive = Math.max(maxLive, elements.size); return e;
@@ -40,7 +53,8 @@ function harness({settings = THREE_LIVE, session = "[]", steps, updateIO = null,
   element("content");
   let rendered = [];
   const ui = {ready: true, bind(value) { actions = value; }, contentElement: () => elements.get(selected),
-    createContent(id) { assert(elements.size < 3, "UI must never be asked for a fourth live context"); return element(id); },
+    createContent(id, _info, options) { assert(elements.size < 3, "UI must never be asked for a fourth live context"); return element(id, options?.context || 0); },
+    ...(thumbnail ? {captureThumbnail: win => thumbnail(win)} : {}),
     selectContent(id) { assert(elements.has(id), "selected tab must be live: " + id); selected = id; },
     removeContent(id) { elements.delete(id); calls.push(["remove", id]); },
     renderTabs(tabs, active) { rendered = tabs; assert.equal(active, selected); },
@@ -55,7 +69,7 @@ function harness({settings = THREE_LIVE, session = "[]", steps, updateIO = null,
   const host = {cursorX: 0, cursorY: 0, buttons: 0, nativeNetworkReady: true, framesPresented: 0, scrollX: 0, scrollY: 0, keyboardStatus: 1,
     createChromeBrowser: () => chrome, pumpFrame: () => true, log: text => calls.push(["log", text]), fixtureCheckpoint() {},
     setPointerInputEnabled() {}, requestExit() {}, closeBrowser() {}, setCursorSpeed() {}, cancelAddressKeyboard() {}, ...hostExtras};
-  const prefs = {}, branch = prefix => ({
+  const prefs = {...initialPrefs}, branch = prefix => ({
     setIntPref: (n, v) => { prefs[prefix + n] = v; }, setBoolPref: (n, v) => { prefs[prefix + n] = v; },
     setStringPref: (n, v) => { if (n === "session") sessionPrefs = v; else if (n === "settings") settingsPrefs = v; else prefs[prefix + n] = v; },
     getStringPref: (n, d) => n === "session" ? sessionPrefs : n === "settings" ? settingsPrefs : (prefs[prefix + n] ?? d),
@@ -553,6 +567,160 @@ test("crash loop: after an unclean exit, restored tabs stay unloaded and Home sh
   const clean = harness({settings: restore, session, hostExtras: {memoryStatus: "", recordSession() {}},
     extraCc: recordFile(Memory.sessionRecord({url: "https://games.example/ps4", clean: true})), steps: [null]});
   assert(clean.calls.some(c => c[0] === "load" && c[2] === "https://games.example/ps4"));
+});
+
+// ---- PS4Search 0.4.0 ----
+const clearData = () => {
+  const cleared = [];
+  return {cleared, cc: {"@mozilla.org/clear-data-service;1": {getService: () => ({
+    deleteDataFromOriginAttributesPattern(pattern, callback) { cleared.push(JSON.parse(JSON.stringify(pattern))); callback.onDataDeleted(0); }})}}};
+};
+const logged = (t, text) => t.calls.some(c => c[0] === "log" && c[1].includes(text));
+
+test("private tabs: own container, nothing kept, data deleted when the last one closes", () => {
+  const data = clearData();
+  const restore = JSON.stringify({searchEngine: "google", cursorSpeed: 1, restoreSession: true, liveTabs: 3, memoryProfile: 2});
+  let privateId = null;
+  const t = harness({settings: restore, extraCc: data.cc, steps: [
+    t => { assert(t.actions.navigate("https://news.example/")); },
+    t => {
+      assert(t.actions.newPrivateTab());
+      const list = t.actions.tabList(); assert.equal(list.length, 2); assert.equal(list[0].private, false); assert.equal(list[1].private, true);
+      privateId = list[1].id; assert.equal(t.elements.get(privateId).context, 7141, "the browser element is created in the private container");
+      assert.equal(t.prefs["orbisfox.browser.privateTabsUsed"] ?? "0", "0", "nothing private loaded yet");
+    },
+    t => { assert(t.actions.navigate("https://secret.example/page")); },
+    t => {
+      assert.equal(t.prefs["orbisfox.browser.privateTabsUsed"], "1", "marked before the first private page loads");
+      assert(t.rendered.find(tab => tab.id === privateId).private, "the tab strip is told the tab is private");
+      // A page opened from a private tab is private too.
+      assert(t.win.browserDOMWindow.createContentWindow({spec: "https://secret.example/more", scheme: "https", host: "secret.example", userPass: ""}, {}, 3, 0, {isSystemPrincipal: false}, null));
+      const child = t.actions.tabList().at(-1); assert.equal(child.private, true); assert.equal(t.elements.get(child.id).context, 7141);
+      assert(t.actions.closeTab(child.id)); assert.equal(data.cleared.length, 0, "one private tab is still open");
+    },
+    t => { assert(!t.sessionPrefs.includes("secret.example"), "private tabs are not saved in the session"); assert(t.actions.closeTab(privateId)); },
+    t => {
+      same(data.cleared, [{userContextId: 7141}], "the container's cookies and site data are deleted");
+      assert.equal(t.prefs["orbisfox.browser.privateTabsUsed"], "0");
+      assert(!JSON.stringify(t.actions.closedTabs()).includes("secret.example"), "not listed under recently closed tabs");
+    },
+  ]});
+  assert(!t.calls.some(c => c[0] === "log" && c[1].includes("secret.example")), "no private address reaches the log");
+  assert(!t.sessionPrefs.includes("secret.example"));
+});
+
+test("private tabs: refused when Gecko does not confirm the container; leftovers are deleted at the next start", () => {
+  const t = harness({containers: false, steps: [
+    t => { assert(t.actions.newPrivateTab()); },
+    t => { assert.equal(t.actions.navigate("https://secret.example/"), false, "no page loads in an unconfirmed private tab"); },
+  ]});
+  assert(!t.calls.some(c => c[0] === "load" && /secret\.example/.test(c[2])));
+  assert(logged(t, "did not confirm the private container"));
+  // A crash left the marker: the container is emptied before anything loads.
+  const data = clearData();
+  const next = harness({extraCc: data.cc, initialPrefs: {"orbisfox.browser.privateTabsUsed": "1"}, steps: [null]});
+  same(data.cleared, [{userContextId: 7141}]); assert.equal(next.prefs["orbisfox.browser.privateTabsUsed"], "0");
+  // Closing PS4Search with a private tab still open deletes its data and keeps the marker for the next start.
+  const open = clearData();
+  const quit = harness({extraCc: open.cc, steps: [t => { assert(t.actions.newPrivateTab()); }, t => { assert(t.actions.navigate("https://secret.example/")); }]});
+  same(open.cleared, [{userContextId: 7141}]); assert.equal(quit.prefs["orbisfox.browser.privateTabsUsed"], "1");
+});
+
+test("history: Back and Forward still work after a tab was suspended and reloaded", () => {
+  const loads = (t, id) => t.calls.filter(c => c[0] === "load" && c[1] === id && /^https:/.test(c[2])).map(c => c[2]);
+  const two = JSON.stringify({searchEngine: "google", cursorSpeed: 1, liveTabs: 1, memoryProfile: 2});
+  let first = null;
+  harness({settings: two, history: true, steps: [
+    t => { assert(t.actions.navigate("https://a.example/")); },
+    t => { assert(t.actions.navigate("https://b.example/")); },
+    t => { assert(t.actions.navigate("https://c.example/")); },
+    t => { t.actions.back(); },                                    // Gecko's own history: now on b, c is ahead
+    t => { first = t.actions.tabList()[0].id; assert(t.actions.newTab()); },
+    t => { assert.equal(t.actions.tabList()[0].live, false, "the first tab was suspended"); assert(t.actions.selectTab(first)); },
+    t => {
+      same(loads(t, first).at(-1), "https://b.example/", "reloads the page it was on");
+      const shown = t.rendered.find(tab => tab.id === first); assert.equal(shown.canBack, true, "Back is available from the kept list"); assert.equal(shown.canForward, true);
+      t.actions.back();
+    },
+    t => {
+      assert.equal(t.rendered.find(tab => tab.id === first).location, "https://a.example/"); assert.equal(t.rendered.find(tab => tab.id === first).canBack, false);
+      t.actions.forward();
+    },
+    t => { assert.equal(t.rendered.find(tab => tab.id === first).location, "https://b.example/"); t.actions.forward(); },
+    t => {
+      const shown = t.rendered.find(tab => tab.id === first); assert.equal(shown.location, "https://c.example/"); assert.equal(shown.canForward, false);
+      assert(t.actions.navigate("https://d.example/"));
+    },
+    t => { t.actions.back(); },
+    t => { assert.equal(t.rendered.find(tab => tab.id === first).location, "https://c.example/", "Gecko's own Back is used while it has entries"); t.actions.back(); },
+    t => { assert.equal(t.rendered.find(tab => tab.id === first).location, "https://b.example/", "then the kept list continues"); },
+  ]});
+  // A new page from the middle of the kept list drops the pages ahead of it.
+  harness({settings: two, history: true, steps: [
+    t => { assert(t.actions.navigate("https://a.example/")); },
+    t => { assert(t.actions.navigate("https://b.example/")); },
+    t => { first = t.actions.tabList()[0].id; assert(t.actions.newTab()); },
+    t => { assert(t.actions.selectTab(first)); },
+    t => { t.actions.back(); },
+    t => { assert.equal(t.rendered.find(tab => tab.id === first).canForward, true); assert(t.actions.navigate("https://z.example/")); },
+    t => { const shown = t.rendered.find(tab => tab.id === first); assert.equal(shown.canForward, false, "b is no longer ahead"); assert.equal(shown.canBack, true); t.actions.back(); },
+    t => { assert.equal(t.rendered.find(tab => tab.id === first).location, "https://a.example/"); },
+  ]});
+});
+
+test("tab previews: taken when a tab is left; a capture that never finished turns them off", () => {
+  let captures = 0; const picture = () => "data:image/jpeg;base64," + "A".repeat(40 + captures++);
+  const t = harness({thumbnail: picture, steps: [
+    t => { assert(t.actions.navigate("https://a.example/")); },
+    t => { assert.equal(t.actions.tabList()[0].thumbnail, "", "nothing before the tab is left"); assert(t.actions.newTab()); },
+    t => {
+      const list = t.actions.tabList(); assert.match(list[0].thumbnail, /^data:image\/jpeg/); assert.equal(list[1].thumbnail, "", "Home is not captured");
+      assert.equal(t.prefs["orbisfox.browser.thumbnailProbe"], "ok"); assert(t.actions.thumbnailRevision() > 0);
+      assert(t.actions.selectTab(list[0].id)); assert(t.actions.navigate("https://b.example/"));
+    },
+    t => { assert.equal(t.actions.tabList()[0].thumbnail, "", "a preview of another page is not shown"); assert(t.actions.captureActiveThumbnail()); },
+    t => { assert.match(t.actions.tabList()[0].thumbnail, /^data:image\/jpeg/); },
+  ]});
+  assert(captures >= 2);
+  // "probing" left in the profile means the last capture took PS4Search down.
+  let called = 0;
+  const off = harness({thumbnail: () => { ++called; return "data:image/jpeg;base64,AAAA"; }, initialPrefs: {"orbisfox.browser.thumbnailProbe": "probing"}, steps: [
+    t => { assert(t.actions.navigate("https://a.example/")); },
+    t => { assert(t.actions.newTab()); assert.equal(t.actions.captureActiveThumbnail(), false); },
+  ]});
+  assert.equal(called, 0); assert.equal(off.actions.thumbnailState(), "failed"); assert.equal(off.prefs["orbisfox.browser.thumbnailProbe"], "failed"); assert(logged(off, "previews are off"));
+  // A capture that throws or returns something else never reaches the tab list.
+  const bad = harness({thumbnail: () => { throw new Error("no canvas"); }, steps: [
+    t => { assert(t.actions.navigate("https://a.example/")); },
+    t => { assert(t.actions.newTab()); assert.equal(t.actions.tabList()[0].thumbnail, ""); },
+  ]});
+  assert.equal(bad.prefs["orbisfox.browser.thumbnailProbe"], "failed");
+  const huge = harness({thumbnail: () => "data:image/jpeg;base64," + "A".repeat(70000), steps: [
+    t => { assert(t.actions.navigate("https://a.example/")); },
+    t => { assert(t.actions.newTab()); assert.equal(t.actions.tabList()[0].thumbnail, "", "oversized captures are dropped"); },
+  ]});
+  assert.equal(huge.prefs["orbisfox.browser.thumbnailProbe"], "ok");
+  // Switched off in Settings: nothing is captured and nothing is listed.
+  let taken = 0;
+  harness({thumbnail: () => { ++taken; return "data:image/jpeg;base64,AAAA"; }, steps: [
+    t => { assert(t.actions.navigate("https://a.example/")); },
+    t => { assert(t.actions.newTab()); assert.equal(t.actions.thumbnailState(), "on"); assert(t.actions.tabList()[0].thumbnail); assert(t.actions.saveSettings({tabPreviews: false})); },
+    t => { const before = taken; assert.equal(t.actions.thumbnailState(), "off"); assert.equal(t.actions.tabList()[0].thumbnail, ""); assert.equal(t.actions.captureActiveThumbnail(), false); assert.equal(taken, before); },
+  ]});
+});
+
+test("blocker: Settings can show the list size and how much was blocked; the total survives a restart", () => {
+  const t = harness({initialPrefs: {"orbisfox.browser.blockedTotal": "5"}, steps: [
+    t => { assert(t.actions.navigate("https://news.example/story")); },
+    t => {
+      const before = t.actions.blockerStatus();
+      assert.equal(before.available, true); assert.equal(before.enabled, true); assert(before.bundled > 200, "built-in list"); assert.equal(before.session, 0); assert.equal(before.total, 5);
+      assert.equal(request(t, "securepubads.g.doubleclick.net"), true); assert.equal(request(t, "www.google-analytics.com"), true);
+      assert.equal(request(t, "cdn.news.example"), false);
+      const after = t.actions.blockerStatus(); assert.equal(after.session, 2); assert.equal(after.total, 7);
+    },
+  ]});
+  assert.equal(t.prefs["orbisfox.browser.blockedTotal"], "7", "written when PS4Search closes");
 });
 
 (async () => {
