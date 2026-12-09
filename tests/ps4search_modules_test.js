@@ -16,7 +16,8 @@ test("limits keep the engine's three-context invariant", () => {
   assert.equal(Tabs.MAX_LIVE_TABS, 3);
   assert.equal(Tabs.clampLive(9), 3);
   assert.equal(Tabs.clampLive(0), 1);
-  assert.equal(Tabs.clampLive("2"), 3);
+  assert.equal(Tabs.DEFAULT_LIVE_TABS, 2, "two loaded tabs by default (0.3.7)");
+  assert.equal(Tabs.clampLive("2"), Tabs.DEFAULT_LIVE_TABS, "non-numbers fall back to the default");
 });
 
 const tabs = (...specs) => specs.map(([id, live, lastActive]) => ({id, live, lastActive}));

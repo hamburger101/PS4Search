@@ -7,7 +7,9 @@ const fs = require("node:fs"), vm = require("node:vm"), path = require("node:pat
 const FIXTURES = path.join(__dirname, "..", "engine", "gecko", "orbisfox", "fixtures");
 const HOME = "file:///app0/assets/offline.html";
 
-function harness({settings = "{}", session = "[]", steps, updateIO = null, downloadIO = null, components = null, hostExtras = {}, extraCc = {}}) {
+// Most tests exercise the three-tab ceiling, chosen explicitly in Settings (the default is two).
+const THREE_LIVE = JSON.stringify({searchEngine: "google", cursorSpeed: 1, liveTabs: 3, memoryProfile: 2});
+function harness({settings = THREE_LIVE, session = "[]", steps, updateIO = null, downloadIO = null, components = null, hostExtras = {}, extraCc = {}}) {
   const calls = [], elements = new Map(), observers = {};
   let tick, actions, selected = "content", maxLive = 0, sessionPrefs = session, settingsPrefs = settings;
   const updates = [];
@@ -523,6 +525,34 @@ test("crash recorder: a clean last session shows nothing, and a failing disk sto
 test("crash recorder: stays off when the native host lacks it", () => {
   const t = harness({steps: [t => { assert(t.actions.navigate("https://plain.example/")); }]});
   assert(!t.calls.some(c => c[0] === "log" && /crash recorder/.test(c[1])));
+});
+
+test("memory: two tabs stay loaded by default", () => {
+  harness({settings: "{}", steps: [
+    t => { assert(t.actions.newTab()); assert(t.actions.newTab()); },
+    t => { assert.equal(t.live(), 2); assert.equal(t.actions.liveTabs().limit, 2); },
+  ]});
+});
+
+test("crash loop: after an unclean exit, restored tabs stay unloaded and Home shows", () => {
+  const Memory = require(path.join(FIXTURES, "ps4search-memory.js"));
+  const crashed = Memory.sessionRecord({url: "https://games.example/ps4", title: "PS4 games", status: "", started: 1, now: 2});
+  const session = JSON.stringify([{url: "https://games.example/ps4", title: "PS4 games"}, {url: "https://other.example/", title: "Other"}]);
+  const restore = JSON.stringify({searchEngine: "google", cursorSpeed: 1, restoreSession: true, homePage: "https://start.example/"});
+  const message = t => t.rendered.find(tab => tab.id === t.selected)?.message || "";
+  const t = harness({settings: restore, session, hostExtras: {memoryStatus: "", recordSession() {}}, extraCc: recordFile(crashed), steps: [
+    t => {
+      assert.equal(t.actions.tabList().length, 3, "Home plus both restored tabs");
+      assert.equal(t.live(), 1, "only Home is loaded");
+      assert.match(message(t), /did not exit normally.*Your tabs were kept but not opened/);
+    },
+  ]});
+  assert(!t.calls.some(c => c[0] === "load" && /games\.example|other\.example|start\.example/.test(c[2])), "neither the crashed page nor the home page loads by itself");
+  assert(t.calls.some(c => c[0] === "log" && /none loaded after an unclean exit/.test(c[1])));
+  // After a clean exit the first tab loads as before.
+  const clean = harness({settings: restore, session, hostExtras: {memoryStatus: "", recordSession() {}},
+    extraCc: recordFile(Memory.sessionRecord({url: "https://games.example/ps4", clean: true})), steps: [null]});
+  assert(clean.calls.some(c => c[0] === "load" && c[2] === "https://games.example/ps4"));
 });
 
 (async () => {
