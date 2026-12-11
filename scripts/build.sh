@@ -50,6 +50,9 @@ node "$ROOT/tests/ps4search_update_test.js"
 node "$ROOT/tests/ps4search_eme_test.js"
 node "$ROOT/tests/ps4search_ui_test.js"
 node "$ROOT/tests/ps4search_downloads_test.js"
+node "$ROOT/tests/ps4search_suggest_test.js"
+node "$ROOT/tests/ps4search_qr_test.js"
+node "$ROOT/tests/ps4search_reader_test.js"
 
 # Auto-update source baked into the package. Without PS4SEARCH_UPDATE_URL the
 # build is still fine; the Updates setting then says updates are manual.

@@ -84,14 +84,17 @@ function fakeIO({free = 10 * 1024 ** 3} = {}) {
     ensureDir: dir => dirs.add(dir), exists: p => files.has(p), size: p => files.get(p)?.length ?? 0, freeBytes: () => io.free,
     remove: p => files.delete(p),
     move(from, to) { if (files.has(to)) throw Error("exists"); files.set(to, files.get(from)); files.delete(from); },
-    fetchToFile({url, path: part, onProgress}) {
-      files.set(part, ""); let settle;
+    fetchToFile({url, path: part, onProgress, expected = -1, validator = "", onMeta = null}) {
+      // Like the real adapter, an existing .part file is continued, not replaced.
+      if (!files.has(part)) files.set(part, ""); let settle;
       const promise = new Promise((resolve, reject) => { settle = {resolve, reject}; });
-      const job = {url, part, cancelled: false,
+      const job = {url, part, cancelled: false, paused: false, expected, validator, startedWith: files.get(part).length,
+        meta(value) { onMeta?.(value); },
+        pause() { job.paused = true; settle.reject(Error("Paused")); },
         data(text, total = -1) { files.set(part, files.get(part) + text); try { onProgress(files.get(part).length, total); } catch (error) { job.cancelled = true; settle.reject(error); } }, // as geckoIO: a progress error cancels
         finish() { settle.resolve(files.get(part).length); }, fail(error) { settle.reject(error); },
         cancel() { job.cancelled = true; settle.reject(Error("Cancelled")); }};
-      jobs.push(job); return {promise, cancel: job.cancel};
+      jobs.push(job); return {promise, cancel: job.cancel, pause: job.pause};
     }};
   return io;
 }
@@ -120,7 +123,7 @@ test("downloads: a file is saved, listed, remembered and can be deleted", async 
   assert(!JSON.parse(saved).some(entry => entry.name === "game.pkg"));
 });
 
-test("downloads: cancel, failure, storage limits and the three-at-once limit", async () => {
+test("downloads: cancel, failure, storage limits and the queue behind three running", async () => {
   const io = fakeIO();
   const manager = new Downloads.Manager({io});
   const a = manager.start({url: "https://x.example/a.zip", name: "a.zip"});
@@ -134,12 +137,117 @@ test("downloads: cancel, failure, storage limits and the three-at-once limit", a
   assert.match(manager.list().find(i => i.id === b.id).error, /HTTP 403/);
   assert.throws(() => manager.start({url: "https://x.example/huge.iso", name: "huge.iso", size: io.free}), /Not enough free space/);
   assert.throws(() => manager.start({url: "file:///etc/passwd", name: "p"}), /Only web files/);
+  assert(io.files.has("/data/PS4Search/Downloads/b.zip.part"), "a failed download keeps its data for Resume");
   for (const n of ["1", "2", "3"]) manager.start({url: "https://x.example/" + n, name: n + ".bin"});
-  assert.throws(() => manager.start({url: "https://x.example/4", name: "4.bin"}), /Three downloads/);
+  assert.equal(manager.active(), Downloads.MAX_ACTIVE);
+  const fourth = manager.start({url: "https://x.example/4", name: "4.bin"});
+  assert.equal(fourth.state, "queued", "a fourth download waits instead of being refused");
+  assert.equal(io.jobs.length, 5, "no connection yet for the waiting one");
   const running = manager.list().find(i => i.name === "3.bin");
   io.free = 1024; io.jobs.at(-1).data("x".repeat(10)); await settle();
   assert.equal(manager.list().find(i => i.id === running.id).state, "failed", "stops when the PS4 is almost full");
+  assert.equal(manager.list().find(i => i.id === fourth.id).state, "downloading", "the waiting download takes the free connection");
+  assert.equal(io.jobs.at(-1).url, "https://x.example/4");
   assert(manager.remove(b.id)); assert(!manager.list().some(i => i.id === b.id));
+  assert(!io.files.has("/data/PS4Search/Downloads/b.zip.part"), "removing a failed download deletes its data");
+  io.free = 10 * 1024 ** 3;
+  for (let n = 0; n < Downloads.MAX_QUEUED + Downloads.MAX_ACTIVE; ++n) { try { manager.start({url: "https://x.example/q" + n, name: "q" + n + ".bin"}); } catch (_) {} }
+  assert.equal(manager.waiting(), Downloads.MAX_QUEUED, "the queue is bounded");
+  assert.throws(() => manager.start({url: "https://x.example/more", name: "more.bin"}), /Too many downloads are waiting/);
+});
+
+test("downloads: pause keeps the data and resume continues it", async () => {
+  const io = fakeIO(); let saved = "[]", finished = 0;
+  const manager = new Downloads.Manager({io, save: text => { saved = text; }, onFinish: () => { ++finished; }});
+  const item = manager.start({url: "https://x.example/big.iso", name: "big.iso", size: 10});
+  io.jobs[0].meta({expected: 10, validator: '"v1"'}); io.jobs[0].data("12345", 10);
+  assert(manager.pause(item.id)); assert(io.jobs[0].paused);
+  assert.equal(manager.list()[0].state, "paused");
+  await settle();
+  assert.equal(manager.list()[0].state, "paused"); assert.equal(finished, 0, "a pause is not a finished download");
+  assert.equal(io.files.get("/data/PS4Search/Downloads/big.iso.part"), "12345", "the received data is kept");
+  assert.deepEqual(JSON.parse(saved), [{name: "big.iso", path: "/data/PS4Search/Downloads/big.iso", size: 10, url: "https://x.example/big.iso", time: JSON.parse(saved)[0].time,
+    state: "paused", referrer: "", expected: 10, validator: '"v1"', error: ""}]);
+  assert(!manager.pause(item.id), "already paused");
+  assert(manager.resume(item.id));
+  assert.equal(io.jobs.length, 2); assert.equal(io.jobs[1].startedWith, 5, "continues from the data on disk");
+  assert.equal(io.jobs[1].expected, 10); assert.equal(io.jobs[1].validator, '"v1"', "the website is asked for the same file");
+  io.jobs[1].data("67890", 10); io.jobs[1].finish(); await settle();
+  assert.equal(manager.list()[0].state, "done"); assert.equal(io.files.get("/data/PS4Search/Downloads/big.iso"), "1234567890"); assert.equal(finished, 1);
+});
+
+test("downloads: resume straight after pause waits for the old connection to let go", async () => {
+  const io = fakeIO();
+  const manager = new Downloads.Manager({io});
+  const item = manager.start({url: "https://x.example/a.bin", name: "a.bin"});
+  io.jobs[0].data("abc");
+  manager.pause(item.id); manager.resume(item.id);
+  assert.equal(io.jobs.length, 1, "never two writers on one file");
+  assert.equal(manager.list()[0].state, "queued");
+  await settle();
+  assert.equal(io.jobs.length, 2); assert.equal(manager.list()[0].state, "downloading");
+});
+
+test("downloads: unfinished downloads come back paused after a restart", async () => {
+  const io = fakeIO(); let saved = "[]";
+  const manager = new Downloads.Manager({io, save: text => { saved = text; }});
+  manager.start({url: "https://x.example/movie.mp4", referrer: "https://x.example/page", name: "movie.mp4", size: 100});
+  io.jobs[0].meta({expected: 100, validator: "Tue, 01 Dec 2026 10:00:00 GMT"}); io.jobs[0].data("x".repeat(40), 100);
+  // PS4Search closes here without the download finishing.
+  const again = new Downloads.Manager({io, saved, save: text => { saved = text; }});
+  const [item] = again.list();
+  assert.equal(item.state, "paused"); assert.equal(item.interrupted, true); assert.equal(item.received, 40); assert.equal(item.size, 100);
+  assert.equal(again.active(), 0, "nothing starts by itself");
+  assert(again.resume(item.id));
+  const job = io.jobs.at(-1);
+  assert.equal(job.startedWith, 40); assert.equal(job.expected, 100); assert.equal(job.validator, "Tue, 01 Dec 2026 10:00:00 GMT");
+  job.data("y".repeat(60), 100); job.finish(); await settle();
+  assert.equal(again.list()[0].state, "done"); assert.equal(io.files.get("/data/PS4Search/Downloads/movie.mp4").length, 100);
+  assert.deepEqual(JSON.parse(saved).map(entry => entry.state), [undefined], "a finished download is saved as before");
+});
+
+test("downloads: USB location, fallback to the console, and free space", () => {
+  let location = "usb";
+  const io = fakeIO();
+  const manager = new Downloads.Manager({io, location: () => location});
+  assert.equal(Downloads.folderFor("a.zip", "usb"), "/mnt/usb0/PS4Search"); assert.equal(Downloads.folderFor("a.pkg", "usb"), "/data/pkg", "packages stay where the installer looks");
+  assert.equal(manager.start({url: "https://x.example/a.zip", name: "a.zip"}).path, "/mnt/usb0/PS4Search/a.zip");
+  assert.equal(manager.start({url: "https://x.example/game.pkg", name: "game.pkg"}).path, "/data/pkg/game.pkg");
+  assert.deepEqual(manager.space(), {dir: "/mnt/usb0/PS4Search", free: io.free});
+  const missing = fakeIO(); const ensure = missing.ensureDir;
+  missing.ensureDir = dir => { if (dir === Downloads.USB_DIR) throw Error("No USB drive found in the first USB port"); return ensure(dir); };
+  const fallback = new Downloads.Manager({io: missing, location: () => "usb"});
+  const item = fallback.start({url: "https://x.example/b.zip", name: "b.zip"});
+  assert.equal(item.path, "/data/PS4Search/Downloads/b.zip"); assert.match(item.note, /No USB drive found/);
+  location = "console"; assert.equal(manager.space().dir, "/data/PS4Search/Downloads");
+  assert(Downloads.owned("/mnt/usb0/PS4Search/a.zip")); assert(!Downloads.owned("/mnt/usb0/a.zip"), "never the drive's own folders");
+  assert(!Downloads.owned("/data/PS4Search/Downloads/sub/a.zip"), "downloads are single files in their folder");
+});
+
+test("downloads: which files open in a tab", () => {
+  for (const [name, kind] of [["a.JPG", "image"], ["clip.mp4", "video"], ["song.opus", "audio"], ["notes.txt", "text"], ["page.html", ""], ["game.pkg", ""], ["tool.svg", ""], ["x.pdf", ""], ["data.json", ""], ["old.mov", ""]])
+    assert.equal(Downloads.kindOf(name), kind, name);
+  assert(Downloads.openable("/data/PS4Search/Downloads/photo.png")); assert(Downloads.openable("/mnt/usb0/PS4Search/clip.webm"));
+  assert(!Downloads.openable("/data/PS4Search/Downloads/photo.png.part")); assert(!Downloads.openable("/etc/photo.png")); assert(!Downloads.openable("/data/PS4Search/Downloads/page.html"));
+});
+
+test("downloads: clearing the list keeps finished files; leftovers of a crash are removed", async () => {
+  const io = fakeIO(); io.list = dir => [...io.files.keys()].filter(p => p.startsWith(dir + "/")).map(p => p.slice(dir.length + 1));
+  const manager = new Downloads.Manager({io});
+  const done = manager.start({url: "https://x.example/done.zip", name: "done.zip"}); io.jobs[0].data("1"); io.jobs[0].finish();
+  const failed = manager.start({url: "https://x.example/failed.zip", name: "failed.zip"}); io.jobs[1].data("2"); io.jobs[1].fail(Error("gone"));
+  const running = manager.start({url: "https://x.example/run.zip", name: "run.zip"}); io.jobs[2].data("3");
+  await settle();
+  io.files.set("/data/PS4Search/Downloads/orphan.bin.part", "zzz"); io.files.set("/data/pkg/old.pkg.part", "zzz");
+  io.files.set("/data/pkg/PS4Search-0.5.1.pkg.part", "the updater's own download");
+  assert.equal(manager.cleanup(), 2, "only .part files nothing in the list owns");
+  assert(io.files.has("/data/pkg/PS4Search-0.5.1.pkg.part"), "the updater's partial file is left alone");
+  assert(io.files.has("/data/PS4Search/Downloads/failed.zip.part")); assert(io.files.has("/data/PS4Search/Downloads/run.zip.part"));
+  assert.equal(manager.clearFinished(), 2);
+  assert.deepEqual(manager.list().map(item => item.name), ["run.zip"]);
+  assert(io.files.has("/data/PS4Search/Downloads/done.zip"), "the finished file stays on the PS4");
+  assert(!io.files.has("/data/PS4Search/Downloads/failed.zip.part"));
+  assert(done.id && failed.id && running.id);
 });
 
 test("downloads: saved records are checked before they are listed", () => {

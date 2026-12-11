@@ -723,6 +723,73 @@ test("blocker: Settings can show the list size and how much was blocked; the tot
   assert.equal(t.prefs["orbisfox.browser.blockedTotal"], "7", "written when PS4Search closes");
 });
 
+// ---- PS4Search 0.5.0 ----
+test("0.5.0 tab tools: pin puts a tab first, duplicate opens beside it, close others keeps pinned tabs", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://a.example/")); assert(t.actions.newTab()); assert(t.actions.navigate("https://b.example/")); assert(t.actions.newTab()); assert(t.actions.navigate("https://c.example/")); },
+    t => {
+      const list = t.actions.tabList(), c = list[2].id;
+      assert(t.actions.pinTab(c)); assert.equal(t.actions.tabList()[0].id, c); assert.equal(t.actions.tabList()[0].pinned, true);
+      assert(t.actions.moveTab(list[1].id, -1)); assert.equal(t.actions.tabList()[1].id, list[1].id, "an unpinned tab cannot move in front of a pinned one");
+      assert(t.actions.duplicateTab(list[0].id)); assert.equal(t.actions.tabList().length, 4);
+    },
+    t => {
+      const list = t.actions.tabList(), keep = list.find(tab => !tab.pinned).id;
+      assert(t.actions.closeOtherTabs(keep)); const left = t.actions.tabList();
+      assert.equal(left.length, 2); assert(left[0].pinned); assert.equal(left[1].id, keep);
+      assert(!t.actions.unloadTab(keep), "the tab in view stays loaded");
+    },
+  ]});
+});
+
+test("0.5.0 pinned tabs come back at the next start even without session restore", () => {
+  const first = harness({settings: "{}", steps: [
+    t => { assert(t.actions.navigate("https://pinned.example/")); assert(t.actions.newTab()); assert(t.actions.navigate("https://other.example/")); },
+    t => { assert(t.actions.pinTab("content")); },
+    ...Array.from({length: 31}, () => null),
+  ]});
+  const saved = JSON.parse(first.sessionPrefs);
+  assert.equal(saved.length, 1); assert.equal(saved[0].url, "https://pinned.example/"); assert.equal(saved[0].pinned, true);
+  harness({settings: "{}", session: first.sessionPrefs, steps: [
+    null, t => { const list = t.actions.tabList(); assert.equal(list.length, 2); assert.equal(list[0].pinned, true); assert.equal(list[0].live, false); assert.equal(list[0].location, "https://pinned.example/"); },
+  ]});
+});
+
+test("0.5.0 settings reach Gecko's prefs and reset to defaults", () => {
+  harness({steps: [
+    t => {
+      assert(t.actions.saveSettings({loadImages: false, autoplay: "block", webFonts: false, httpsFirst: false, cookies: "isolate"}));
+      assert.equal(t.prefs["permissions.default.image"], 2); assert.equal(t.prefs["media.autoplay.default"], 5);
+      assert.equal(t.prefs["gfx.downloadable_fonts.enabled"], false); assert.equal(t.prefs["dom.security.https_first"], false);
+      assert.equal(t.prefs["network.cookie.cookieBehavior"], 5); assert.equal(t.prefs["javascript.enabled"], undefined, "scripts are never switched off globally");
+    },
+    t => {
+      assert(t.actions.resetSettings());
+      assert.equal(t.prefs["permissions.default.image"], undefined); assert.equal(t.prefs["network.cookie.cookieBehavior"], undefined);
+      assert.equal(t.prefs["dom.security.https_first"], true); assert.equal(t.actions.settings().theme, "navy");
+      assert.throws(() => { if (!t.actions.saveSettings({searchEngine: "custom"})) throw new Error("refused"); });
+      assert(t.actions.saveSettings({customSearch: "https://find.example/?q=%s", searchEngine: "custom"}));
+      assert(t.actions.search("two words"));
+    },
+    t => { assert.equal(t.actions.tabList()[0].location, "https://find.example/?q=two%20words"); },
+  ]});
+});
+
+test("0.5.0 suggestions list open tabs; page tools give a QR code, memory figures and a start card", () => {
+  harness({steps: [
+    t => { assert(t.actions.navigate("https://video.example/watch")); assert(t.actions.newTab()); assert(t.actions.navigate("https://news.example/")); },
+    t => {
+      const found = t.actions.suggestions("video"); assert.equal(found[0].kind, "tab"); assert.equal(found[0].id, "content");
+      assert.equal(typeof t.actions.suggestionsRevision(), "number");
+      const tools = t.actions.pageTools(); assert.equal(tools.web, true); assert.equal(tools.site, "news.example"); assert.equal(tools.qr, true); assert.equal(tools.scripts, true);
+      const qr = t.actions.pageQR(); assert(qr.size >= 29); assert.match(qr.d, /^M/); assert.equal(qr.text, "https://news.example/");
+      const memory = t.actions.memoryInfo(); assert.equal(memory.tabs, 2); assert(memory.live >= 1);
+      assert(t.actions.freeMemory()); assert.equal(t.live(), 1, "background tabs were unloaded");
+      assert.equal(typeof t.actions.startCard(), "string"); assert(t.actions.dismissStartCard());
+    },
+  ]});
+});
+
 (async () => {
   for (const [name, body] of tests) { await body(); ++passed; console.log("ok - " + name); }
   console.log(passed + " PS4Search host integration tests passed");

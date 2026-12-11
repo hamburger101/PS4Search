@@ -245,7 +245,13 @@ test("keyboard: L2 shifts one letter, twice locks capitals; L3 switches to symbo
   t.ui.control("cross"); t.ui.control("cross");
   assert.equal(t.$("keyboard-draft").value, "QqQQ", "caps lock stays on");
   t.ui.control("shift"); assert(keyNamed(t, "q"), "a third press turns it off");
-  t.ui.control("symbols"); assert(keyNamed(t, "#")); assert(keyNamed(t, "ABC"));
+  t.ui.control("symbols"); assert(keyNamed(t, "#")); assert(keyNamed(t, "Accents"));
+  for (const row of keys(t)) assert.equal(row.reduce((sum, key) => sum + Number(key.dataset.width), 0), 12, "symbols: 12 grid units per row");
+  // PS4Search 0.5.0: L3 again shows accented letters, a third time the letters.
+  t.ui.control("symbols"); assert(keyNamed(t, "é")); assert(keyNamed(t, "ñ")); assert(keyNamed(t, "ABC"));
+  for (const row of keys(t)) assert.equal(row.reduce((sum, key) => sum + Number(key.dataset.width), 0), 12, "accents: 12 grid units per row");
+  keyNamed(t, "Clear").click(); t.ui.control("shift"); assert(keyNamed(t, "É"), "Shift gives capital accented letters");
+  keyNamed(t, "É").click(); keyNamed(t, "é").click(); assert.equal(t.$("keyboard-draft").value, "Éé", "one-shot Shift ends after an accented capital");
   t.ui.control("symbols"); assert(keyNamed(t, "q"));
   t.ui.control("cancel");
 });
@@ -300,7 +306,8 @@ test("downloads: the menu opens Library › Downloads with progress, Cancel and 
   assert.match(rows[0].textContent, /store.pkg.*25% · 1.0 MB of 4.0 MB/); assert.match(rows[0].textContent, /Cancel/);
   assert(rows[1].textContent.includes("notes.zip2 KB · /data/PS4Search/Downloads/notes.zip"), rows[1].textContent); assert.match(rows[1].textContent, /Delete file/);
   assert.match(rows[2].textContent, /Failed: The website returned HTTP 403/); assert.match(rows[2].textContent, /Remove/);
-  rows[0].children[1].click(); assert.deepEqual(done, [["cancel", 2]]);
+  assert.match(rows[0].textContent, /Pause/, "a running download can be paused");
+  rows[0].children.find(e => e.textContent === "Cancel").click(); assert.deepEqual(done, [["cancel", 2]]);
   assert.match(t.$("library-list").children[0].textContent, /Cancelled/);
   t.$("library-list").children[1].children[1].click(); assert.deepEqual(done.at(-1), ["remove", 1]);
   assert.equal(t.$("library-list").children.length, 2);
@@ -446,6 +453,136 @@ test("all tabs: previews and private marks are shown; Triangle closes the select
   t.ui.control("menu"); const item = t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "new-private-tab"); assert(item, "menu item exists"); item.click();
   assert(t.ui.nativeCommand("49:")); assert.deepEqual(closed.slice(1), ["private-tab-opened", "private-tab-opened"]);
   assert(t.ui.nativeCommand("48:")); assert.equal(t.$("library-title").textContent, "Downloads");
+});
+
+// ---- PS4Search 0.5.0 ----
+test("0.5.0 settings: nine pages, each control saves its setting", () => {
+  const t = shell();
+  t.update("https://start.example/");
+  t.ui.control("menu"); t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "settings").click();
+  assert(!t.$("settings-general").hidden); assert(t.$("settings-tabs").hidden);
+  for (const page of ["appearance", "home", "search", "tabs", "privacy", "downloads", "controls", "about", "general"]) {
+    t.$("settings-" + page + "-tab").click();
+    assert(!t.$("settings-" + page).hidden, page); assert.equal(t.$("settings-" + page + "-tab").getAttribute("aria-selected"), "true");
+    assert.equal(["general", "appearance", "home", "search", "tabs", "privacy", "downloads", "controls", "about"].filter(p => !t.$("settings-" + p).hidden).length, 1);
+  }
+  const saves = (id, expected) => { t.$(id).click(); assert.equal(JSON.stringify(t.calls.at(-1)), JSON.stringify(["save", expected]), id); };
+  saves("load-images", {loadImages: false}); saves("autoplay-block", {autoplay: "block"}); saves("scripts-toggle", {scripts: false});
+  saves("cookies-isolate", {cookies: "isolate"}); saves("location-usb", {downloadLocation: "usb"}); saves("scale-130", {uiScale: 130});
+  saves("idle-suspend", {idleSuspend: 60}); saves("clock-style", {clockStyle: "large"}); saves("clear-on-start", {clearOnStart: true});
+  saves("search-suggestions", {searchSuggestions: false}); saves("theme-ocean", {theme: "ocean"}); saves("home-bg-night", {homeBackground: "night"});
+  assert.equal(t.document.documentElement?.getAttribute?.("data-scale") ?? t.document.body.getAttribute("data-scale"), "130");
+  assert.match(t.$("idle-suspend").textContent, /60 minutes/); assert.match(t.$("scripts-toggle").textContent, /Off/);
+  assert(t.$("about-news").children.length >= 5);
+});
+
+test("0.5.0 settings: your own search address is asked for on the keyboard and checked", () => {
+  const t = shell();
+  t.update("https://start.example/");
+  t.ui.control("menu"); t.document.querySelectorAll("[data-command]").find(e => e.dataset.command === "settings").click();
+  t.$("engine-custom").click(); assert(t.ui.isEditing(), "asks for the address first"); assert(!t.$("settings-panel").hidden, "Settings stays open underneath");
+  t.typeDraft("not an address"); t.ui.control("forward");
+  assert(!t.ui.isEditing()); assert.match(t.$("settings-status").textContent, /Not saved/);
+  t.$("engine-custom").click(); t.typeDraft("https://find.example/?q=%s"); t.ui.control("forward");
+  assert.equal(JSON.stringify(t.calls.at(-1)), JSON.stringify(["save", {customSearch: "https://find.example/?q=%s", searchEngine: "custom"}]));
+  t.$("reset-settings").click(); assert.match(t.$("reset-settings").textContent, /Press again/);
+});
+
+test("0.5.0 suggestions: two rows of four; open tabs switch, searches search", () => {
+  const done = [];
+  const items = [{url: "https://a.example/", title: "A", kind: "tab", id: "tab-7"}, {url: "https://b.example/", title: "B", kind: "history"}, {url: "https://c.example/", title: "C", kind: "history"},
+    {url: "https://d.example/", title: "D", kind: "bookmark"}, {kind: "search", query: "cats videos", title: "cats videos", url: ""}, {kind: "search", query: "cats food", title: "cats food", url: ""}];
+  let revision = 0, list = items.slice(0, 4);
+  const t = shell({suggestions: text => text ? list : [], suggestionsRevision: () => revision, selectTab: id => { done.push(id); return true; }});
+  t.update("https://start.example/");
+  t.ui.control("address"); t.typeDraft("ca");
+  const box = t.$("keyboard-suggestions"); assert.equal(box.children.length, 4);
+  list = items; ++revision; t.update("https://start.example/"); assert.equal(box.children.length, 6, "online suggestions appear when they arrive");
+  assert.match(box.children[0].textContent, /Switch to this tab/); assert.match(box.children[4].textContent, /cats videosSearch/);
+  t.ui.control("up"); t.ui.control("up");
+  assert.equal(box.children[4].dataset.focused, "true", "Up from the keys reaches the row nearest them");
+  t.ui.control("up"); assert.equal(box.children[0].dataset.focused, "true");
+  t.ui.control("down"); t.ui.control("right"); t.ui.control("cross");
+  assert.deepEqual(t.calls.at(-1), ["navigate", "?cats food"]); assert(!t.ui.isEditing());
+  t.ui.control("address"); t.typeDraft("a"); t.ui.control("up"); t.ui.control("up"); t.ui.control("up"); t.ui.control("cross");
+  assert.deepEqual(done, ["tab-7"]); assert(!t.ui.isEditing());
+});
+
+test("0.5.0 page tools: reader view, QR code and the native menu command", () => {
+  const done = [];
+  const t = shell({pageTools: () => ({web: true, url: "https://news.example/a", title: "Story", site: "news.example", id: "content", pinned: false, muted: false, agent: "default",
+      scripts: true, scriptsEverywhere: true, scriptSwitch: true, reader: true, qr: true, translateTo: "es", picture: {width: 800, height: 600}}),
+    readerView: () => ({title: "Story", byline: "By Mira", site: "News", minutes: 3, words: 600, blocks: [{type: "heading", level: 2, text: "Part one"}, {type: "paragraph", text: "Hello <b>world</b>"}, {type: "list", text: "Item"}]}),
+    pageQR: () => ({size: 37, d: "M4 4h1v1h-1z", text: "https://news.example/a"}),
+    pinTab: id => { done.push(["pin", id]); return true; }, downloadPicture: home => { done.push(["picture", home]); return true; }, translatePage: () => { done.push(["translate"]); return true; }});
+  t.update("https://news.example/a");
+  assert(t.ui.nativeCommand("50:")); assert(!t.$("tools-panel").hidden);
+  assert.match(t.$("tool-translate").textContent, /Spanish/); assert(!t.$("tool-picture").hidden); assert.match(t.$("tool-picture-info").textContent, /800 × 600/);
+  assert.match(t.$("tool-scripts").textContent, /news\.example: On/);
+  t.$("tool-pin").click(); assert.deepEqual(done.at(-1), ["pin", "content"]);
+  t.$("tool-reader").click(); assert(t.$("tools-panel").hidden); assert(!t.$("reader-panel").hidden);
+  assert.equal(t.$("reader-title").textContent, "Story"); assert.equal(t.$("reader-body").children.length, 3);
+  assert.equal(t.$("reader-body").children[1].textContent, "Hello <b>world</b>", "page text is shown as text");
+  t.$("reader-larger").click(); assert.equal(t.$("reader-panel").getAttribute("data-size"), "3");
+  t.ui.control("cancel"); assert(t.$("reader-panel").hidden);
+  t.ui.nativeCommand("50:"); t.$("tool-qr").click(); assert(!t.$("share-panel").hidden);
+  assert.equal(t.$("qr-image").getAttribute("viewBox"), "0 0 37 37"); assert.equal(t.$("qr-path").getAttribute("d"), "M4 4h1v1h-1z");
+  t.ui.control("cancel"); t.ui.nativeCommand("50:"); t.$("tool-picture-home").click(); assert.deepEqual(done.at(-1), ["picture", true]);
+});
+
+test("0.5.0 all tabs: Square opens tab tools, the filter narrows the grid, Circle returns to the grid", () => {
+  let tabs = [{id: "content", title: "News", location: "https://news.example/", live: true, active: true, pinned: true},
+    {id: "tab-2", title: "Video", location: "https://video.example/", live: true, active: false}, {id: "tab-3", title: "Shop", location: "https://shop.example/", live: false, active: false}];
+  const done = [];
+  const t = shell({tabList: () => tabs, liveTabs: () => ({live: 2, limit: 3}), closeTab: id => { done.push(["close", id]); tabs = tabs.filter(tab => tab.id !== id); return true; },
+    muteTab: id => { done.push(["mute", id]); return true; }, unloadTab: id => { done.push(["unload", id]); return true; }, closeOtherTabs: id => { done.push(["others", id]); return true; }});
+  t.update("https://news.example/");
+  assert(t.ui.nativeCommand("47:")); const grid = t.$("tab-grid"); assert.equal(grid.children.length, 3);
+  assert.match(grid.children[0].textContent, /Pinned/);
+  t.ui.control("right"); t.ui.control("address");
+  assert(!t.$("tab-tools-panel").hidden, "Square opened the tools"); assert(!t.ui.isEditing());
+  const title = t.$("tab-tools-title").textContent; assert(["News", "Video", "Shop"].includes(title));
+  t.$("tab-tool-mute").click(); assert.equal(done.at(-1)[0], "mute");
+  t.ui.control("cancel"); assert(t.$("tab-tools-panel").hidden); assert(!t.$("tab-grid-panel").hidden, "Circle goes back to All tabs");
+  t.$("tab-grid-filter").click(); assert(t.ui.isEditing()); t.typeDraft("shop"); t.ui.control("forward");
+  assert.equal(grid.children.length, 1); assert.match(t.$("tab-grid-status").textContent, /1 with “shop”/); assert(!t.$("tab-grid-panel").hidden);
+});
+
+test("0.5.0 downloads: pause, continue, open and use as Home background; the list can be filtered and cleared", () => {
+  let items = [{id: 3, name: "movie.mp4", path: "/data/PS4Search/Downloads/movie.mp4", size: 100, received: 40, state: "paused", error: "", interrupted: true},
+    {id: 2, name: "photo.jpg", path: "/mnt/usb0/PS4Search/photo.jpg", size: 2048, received: 2048, state: "done", error: "", kind: "image"},
+    {id: 1, name: "wait.zip", path: "/data/PS4Search/Downloads/wait.zip", size: 0, received: 0, state: "queued", error: ""}];
+  const done = [];
+  const t = shell({downloads: () => items, downloadsRevision: () => done.length, downloadsAvailable: () => true, downloadSpace: () => ({dir: "/data/PS4Search/Downloads", free: 5 * 1073741824}),
+    resumeDownload: id => { done.push(["resume", id]); return true; }, pauseDownload: id => { done.push(["pause", id]); return true; }, openDownload: id => { done.push(["open", id]); return true; },
+    useDownloadAsWallpaper: id => { done.push(["home", id]); return true; }, clearDownloads: () => { done.push(["clear"]); items = items.filter(i => i.state !== "done"); return 1; }});
+  t.update("https://files.example/");
+  assert(t.ui.nativeCommand("48:")); const rows = t.$("library-list").children;
+  assert.match(t.$("library-status").textContent, /Free space.*5\.00 GB/);
+  assert.match(rows[0].textContent, /Stopped when PS4Search closed · 40%/); rows[0].children.find(e => e.textContent === "Continue").click(); assert.deepEqual(done.at(-1), ["resume", 3]);
+  assert.match(t.$("library-list").children[2].textContent, /Waiting/); t.$("library-list").children[2].children.find(e => e.textContent === "Pause").click(); assert.deepEqual(done.at(-1), ["pause", 1]);
+  t.$("library-list").children[1].children.find(e => e.textContent === "Use on Home").click(); assert.deepEqual(done.at(-1), ["home", 2]);
+  t.ui.nativeCommand("48:"); t.$("library-list").children[1].children.find(e => e.textContent === "View").click(); assert.deepEqual(done.at(-1), ["open", 2]);
+  t.ui.nativeCommand("48:"); t.$("library-filter").click(); t.typeDraft("photo"); t.ui.control("forward"); assert.equal(t.$("library-list").children.length, 1);
+  assert(!t.$("clear-downloads").hidden); t.$("clear-downloads").click(); assert.deepEqual(done.at(-1), ["clear"]);
+});
+
+test("0.5.0 a failed page shows a card with Try again; Home shows the title, big clock, shortcuts and what is new", () => {
+  let card = "update";
+  const t = shell({startCard: () => card, dismissStartCard: () => { card = ""; return true; }, version: () => "0.5.0",
+    settings: () => ({searchEngine: "google", cursorSpeed: 1, homeTitle: "Den", clockStyle: "large", clockFormat: "12", utcOffset: 60, homeShortcuts: true})});
+  t.update("https://down.example/page", {}, {failed: true, error: "The connection has timed out", message: "The connection has timed out"});
+  assert(!t.$("error-card").hidden); assert.equal(t.$("error-text").textContent, "The connection has timed out"); assert.equal(t.$("error-address").textContent, "https://down.example/page");
+  t.$("error-retry").click(); assert.deepEqual(t.calls.at(-1), ["navigate", "https://down.example/page"]);
+  t.$("error-dismiss").click(); t.update("https://down.example/page", {}, {failed: true, message: "x"}); assert(t.$("error-card").hidden, "stays hidden once dismissed");
+  t.update("https://ok.example/"); assert(t.$("error-card").hidden);
+  const home = "file:///app0/assets/home.html";
+  const model = {}; vm.runInContext(read("browser-shell-model.js"), vm.createContext(model));
+  t.update(model.OrbisFoxShellModel.HOME);
+  assert.equal(t.$("home-title").textContent, "Den"); assert(!t.$("home-big-clock").hidden); assert(t.$("home-clock").hidden);
+  assert.match(t.$("home-big-time").textContent, /^\d{1,2}:\d\d\s?(AM|PM)$/i); assert(!t.$("home-shortcuts").hidden);
+  assert(!t.$("start-card").hidden); assert.match(t.$("start-card-title").textContent, /updated to 0\.5\.0/);
+  t.$("start-card-dismiss").click(); assert(t.$("start-card").hidden);
 });
 
 console.log(passed + " PS4Search chrome UI tests passed");

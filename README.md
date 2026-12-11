@@ -30,6 +30,29 @@ It is an **alpha**. It is not affiliated with Mozilla, Sony or the OrbisFox auth
 | WebGL, WebAssembly | Off (no GPU path, no JIT). |
 
 ### PS4Search features beyond the native browser
+
+**New in 0.5.0** (checked with host tests and a desktop preview; not yet confirmed on a console):
+
+- **Search**: suggestions while you type (open tabs, bookmarks and history first, then completions
+  from your search engine; off in Settings › Search, never sent from private tabs), Brave and
+  YouTube engines, your own search engine (`%s` address), and filters in the Library and All tabs.
+- **Tabs**: pin (stays first and comes back at every start), duplicate, mute, unload, move and
+  close the others from All tabs (Square on a tab). Tabs not used for a while unload by themselves.
+- **Page tools** (Options › Page Tools): reader view, a QR code of the address for a phone,
+  translate, desktop or mobile site for one tab, scripts off for one site, clear one site's data,
+  and download the picture under the pointer or use it as the Home background.
+- **Downloads**: pause and continue, a waiting line beyond three, unfinished downloads survive
+  closing PS4Search, save to a USB drive (first port), free space shown, and pictures, videos,
+  music and text files open from Downloads.
+- **Personalization**: eight themes, your own accent colour, larger text, nine Home backgrounds
+  including your own picture, a Home title, a small or large clock with 12/24-hour time and a
+  time zone, shortcuts on Home, scrolling speed, and accented letters on the keyboard (L3 twice).
+- **Memory and speed**: a memory readout with Free memory now, and switches for pictures, website
+  fonts, autoplay and scripts.
+- **Privacy**: HTTPS first, cookie isolation or blocking third-party cookies, clear the cache only,
+  clear data at every start, and location, notification, camera and microphone requests refused.
+- **Easier to use**: the D-pad moves in the direction pressed, failed pages show a clear card
+  with Try again, and Home shows what is new after an update.
 - **Make it yours** (0.4.0, Settings › Appearance): four themes (Deep blue, Black, Graphite,
   Light) and eight accent colours for PS4Search's own interface, including the selection marks
   the toolbar draws. Home has four backgrounds, a clock, and switches for the clock and the
