@@ -16,7 +16,7 @@ function harness({settings = THREE_LIVE, session = "[]", steps, updateIO = null,
   const calls = [], elements = new Map(), observers = {};
   let tick, actions, selected = "content", maxLive = 0, sessionPrefs = session, settingsPrefs = settings;
   const updates = [];
-  const Ci = {nsIEditor: {eNone: 0, eStrip: 0}, nsIDOMWindowUtils: {}, nsITimer: {TYPE_REPEATING_SLACK: 1},
+  const Ci = {nsIClearDataService: {CLEAR_COOKIES: 1, CLEAR_DOM_STORAGES: 2, CLEAR_ALL_CACHES: 4}, nsIEditor: {eNone: 0, eStrip: 0}, nsIDOMWindowUtils: {}, nsITimer: {TYPE_REPEATING_SLACK: 1},
     nsIWebProgress: {NOTIFY_STATE_DOCUMENT: 1, NOTIFY_LOCATION: 2},
     nsIWebProgressListener: {STATE_IS_BROKEN: 1, STATE_IS_SECURE: 2, STATE_IS_DOCUMENT: 4, STATE_START: 8, STATE_STOP: 16, LOCATION_CHANGE_SAME_DOCUMENT: 32},
     nsIWebNavigation: {STOP_ALL: 1, LOAD_FLAGS_NONE: 0}, nsIContentPolicy: {TYPE_DOCUMENT: 6}, nsIHttpChannel: "nsIHttpChannel",
@@ -788,6 +788,52 @@ test("0.5.0 suggestions list open tabs; page tools give a QR code, memory figure
       assert.equal(typeof t.actions.startCard(), "string"); assert(t.actions.dismissStartCard());
     },
   ]});
+});
+
+test("0.5.0 scripts: off for one site or for every site through the tab's own switch; Home keeps its script", () => {
+  harness({steps: [
+    t => { t.elements.get("content").frameLoader.browsingContext.allowJavascript = true; assert(t.actions.navigate("https://heavy.example/page")); },
+    t => {
+      const context = t.elements.get("content").frameLoader.browsingContext;
+      assert.equal(context.allowJavascript, true); assert(t.actions.toggleSiteScripts());
+      assert.equal(context.allowJavascript, false); assert.equal(t.actions.pageTools().scripts, false);
+      assert.deepEqual(JSON.parse(t.prefs["scriptsOff"] ?? Object.entries(t.prefs).find(([key]) => key.endsWith("scriptsOff"))[1]), ["heavy.example"]);
+      assert(t.actions.toggleSiteScripts()); assert.equal(context.allowJavascript, true);
+      assert(t.actions.saveSettings({scripts: false})); assert.equal(context.allowJavascript, false, "the setting reaches loaded tabs at once");
+      assert(t.actions.navigate("home"));
+    },
+    t => { assert.equal(t.elements.get("content").frameLoader.browsingContext.allowJavascript, true, "the packaged Home page always runs its script"); },
+  ]});
+});
+
+test("0.5.0 clear at start: cookies and site data are deleted before the pinned tabs come back", () => {
+  const masks = [];
+  const cc = {"@mozilla.org/clear-data-service;1": {getService: () => ({deleteData(mask, callback) { masks.push(mask); callback.onDataDeleted(0); }, deleteDataFromOriginAttributesPattern(_p, callback) { callback.onDataDeleted(0); }})}};
+  const t = harness({settings: JSON.stringify({searchEngine: "google", cursorSpeed: 1, clearOnStart: true}), session: JSON.stringify([{url: "https://pinned.example/", title: "Pinned", pinned: true}]), extraCc: cc, steps: [
+    null, null, t => { assert.equal(t.actions.tabList().length, 2); assert.equal(t.actions.tabList()[0].pinned, true); },
+  ]});
+  assert.equal(masks.length, 1); assert(t.calls.some(c => c[0] === "log" && /cleared at start/.test(c[1])));
+});
+
+test("0.5.0 downloads: leaving PS4Search pauses a running download instead of cancelling it", () => {
+  const started = [];
+  const downloadIO = {ensureDir() {}, exists: () => false, size: () => 0, freeBytes: () => 1e12, remove() {}, move() {}, list: () => [],
+    fetchToFile(request) { const job = {request, cancelled: false, paused: false}; started.push(job);
+      let stop; const promise = new Promise((_resolve, reject) => { stop = reject; });
+      return {promise, cancel() { job.cancelled = true; }, pause() { job.paused = true; stop(Error("Paused")); }}; }};
+  const t = harness({downloadIO, steps: [
+    t => { assert(t.actions.navigate("https://files.example/")); },
+    t => {
+      const embedder = t.elements.get("content"), channel = {cancel() {}, QueryInterface() { return channel; },
+        loadInfo: {externalContentPolicyType: 6, browsingContext: {top: {embedderElement: embedder}}}, responseStatus: 200, requestMethod: "GET",
+        contentDisposition: 1, contentDispositionFilename: "big.zip", contentType: "application/zip", contentLength: 9000, URI: {spec: "https://files.example/big.zip"}};
+      t.observers["http-on-examine-response"].observe(channel);
+    },
+    t => {
+      const [item] = t.actions.downloads(); assert.equal(item.state, "downloading"); assert.equal(t.actions.downloadSpace().free, 1e12);
+    },
+  ]});
+  assert(started[0].paused && !started[0].cancelled, "exit pauses the running download");
 });
 
 (async () => {
